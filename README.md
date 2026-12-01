@@ -1,2 +1,1 @@
 # growtopia-scripts
-# growtopians
