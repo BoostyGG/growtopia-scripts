@@ -1,68 +1,73 @@
 -- ==========================================
--- AUTO SCIENCE HARVEST (jalur vertikal ular per blok 5 tile, readyharvest only)
+-- AUTO SCIENCE HARVEST
+-- repo: BoostyGG/growtopia-scripts/Scripts/Harvest_Science.lua
+-- Config bisa diubah di game lewat /config
+-- Perintah chat: /config  /start  /stop
 -- ==========================================
 
--- ===== CONFIG =====
-local SCIENCE_ID    = 928
-local BLOCK_SIZE    = 5     -- lebar blok (horizontal)
-local STAND_OFFSET  = 2     -- berdiri di tengah blok (index 2 = wrench 3)
+-- ===== CONFIG (default, bisa diubah lewat dialog /config) =====
+local CFG = {
+    scienceId    = 928,   -- ID science station
+    blockSize    = 5,     -- lebar blok (horizontal)
+    standOffset  = 2,     -- posisi berdiri di dalam blok (index 2 = wrench 3)
+    punchCheck   = 100,   -- cek setelah pukul (ms, base)
+    punchRecheck = 100,   -- cek ulang (ms, base)
+    punchGap     = 200,   -- jeda antar pukulan (ms, base)
+    punchSpread  = 15,    -- tambahan acak untuk jeda pukul
+    walkStep     = 50,    -- jeda saat menunggu karakter jalan (ms, base)
+    walkSpread   = 30,
+    walkBase     = 5000,  -- batas waktu jalan dasar (ms)
+    walkPerTile  = 400,   -- tambahan batas waktu per tile jarak
+    useFly       = true,  -- nyalakan ModFly kalau belum aktif
+}
 
-local PUNCH_CHECK   = 100   -- cek setelah pukul (base)
-local PUNCH_RECHECK = 100   -- cek ulang (base)
-local PUNCH_GAP     = 100   -- jeda antar pukulan (base)
-local PUNCH_SPREAD  = 15
+local running = false
 
-local WALK_STEP     = 50
-local WALK_SPREAD   = 30
-local WALK_BASE     = 5000
-local WALK_PER_TILE = 400
-
-local FLY_WAIT      = 300
-local FLY_SPREAD    = 30
-
--- ===== HELPER JEDA =====
+-- ===== HELPER =====
 local function humanDelay(base, spread)
     sleep(base + math.random(0, spread))
 end
 
--- ===== TILE =====
+local function alive(world)
+    return running and getCurrentWorldName() == world and getLocal() ~= nil
+end
+
 local function isScience(x, y)
     local t = getTile(x, y)
-    return t ~= nil and t.fg == SCIENCE_ID
+    return t ~= nil and t.fg == CFG.scienceId
 end
 
 local function isReady(x, y)
     local t = getTile(x, y)
-    return t ~= nil and t.fg == SCIENCE_ID and t.readyharvest == true
+    return t ~= nil and t.fg == CFG.scienceId and t.readyharvest == true
 end
 
--- blok horizontal: index x 0..4 = blok 0, 5..9 = blok 1, dst
 local function blockOf(x)
-    return x // BLOCK_SIZE
+    return x // CFG.blockSize
 end
 
 local function standX(k)
-    return k * BLOCK_SIZE + STAND_OFFSET
+    return k * CFG.blockSize + CFG.standOffset
 end
 
 -- ===== PUKUL =====
 local function punchOne(x, y, world)
     growtopia.tileChange(x, y, 18)
-    humanDelay(PUNCH_CHECK, PUNCH_SPREAD)
-    if getCurrentWorldName() ~= world or not getLocal() then return end
+    humanDelay(CFG.punchCheck, CFG.punchSpread)
+    if not alive(world) then return end
 
     if isScience(x, y) then
-        humanDelay(PUNCH_RECHECK, PUNCH_SPREAD)
+        humanDelay(CFG.punchRecheck, CFG.punchSpread)
         if isScience(x, y) then
             growtopia.tileChange(x, y, 18)
-            humanDelay(PUNCH_CHECK, PUNCH_SPREAD)
+            humanDelay(CFG.punchCheck, CFG.punchSpread)
             if isScience(x, y) then
-                humanDelay(PUNCH_RECHECK, PUNCH_SPREAD)
+                humanDelay(CFG.punchRecheck, CFG.punchSpread)
             end
         end
     end
 
-    humanDelay(PUNCH_GAP, PUNCH_SPREAD)
+    humanDelay(CFG.punchGap, CFG.punchSpread)
 end
 
 -- ===== JALAN =====
@@ -71,17 +76,17 @@ local function walkTo(ax, ay)
     if not p then return false end
 
     local d = math.abs(p.posX // 32 - ax) + math.abs(p.posY // 32 - ay)
-    local limit = WALK_BASE + d * WALK_PER_TILE
+    local limit = CFG.walkBase + d * CFG.walkPerTile
 
     FindPath(ax, ay)
     local t0 = getTime()
     while getTime() - t0 < limit do
         local q = getLocal()
-        if not q then return false end
+        if not q or not running then return false end
         if math.abs(q.posX // 32 - ax) <= 2 and math.abs(q.posY // 32 - ay) <= 2 then
             return true
         end
-        humanDelay(WALK_STEP, WALK_SPREAD)
+        humanDelay(CFG.walkStep, CFG.walkSpread)
     end
     return false
 end
@@ -91,20 +96,22 @@ local function harvest()
     local world = getCurrentWorldName()
     if not getLocal() or not world or world == "" then
         growtopia.notify("masuk world dulu")
+        running = false
         return
     end
 
-    local okFly, fly = pcall(getValue, 0, "ModFly")
-    if not (okFly and fly) then
-        editToggle("ModFly", true)
-        humanDelay(FLY_WAIT, FLY_SPREAD)
+    if CFG.useFly then
+        local okFly, fly = pcall(getValue, 0, "ModFly")
+        if not (okFly and fly) then
+            editToggle("ModFly", true)
+            humanDelay(300, 30)
+        end
     end
 
-    -- kumpulkan science siap panen: byCol[k][y] = { x1, x2, ... }
-    local byCol = {}
-    local count = 0
+    -- kumpulkan science siap panen: byCol[blok][y] = { x1, x2, ... }
+    local byCol, count = {}, 0
     for _, t in pairs(getTiles()) do
-        if t.fg == SCIENCE_ID and t.readyharvest == true then
+        if t.fg == CFG.scienceId and t.readyharvest == true then
             local k = blockOf(t.x)
             byCol[k] = byCol[k] or {}
             byCol[k][t.y] = byCol[k][t.y] or {}
@@ -115,6 +122,7 @@ local function harvest()
 
     if count == 0 then
         growtopia.notify("tidak ada science yang siap panen")
+        running = false
         return
     end
 
@@ -126,9 +134,9 @@ local function harvest()
     local groupsOk, groupsFail, totalPunch = 0, 0, 0
 
     for idx, k in ipairs(ks) do
-        if getCurrentWorldName() ~= world or not getLocal() then break end
+        if not alive(world) then break end
 
-        -- urutan baris di blok ini: blok ganjil turun, blok genap naik (ular vertikal)
+        -- blok pertama turun (atas ke bawah), blok berikutnya naik, begitu seterusnya
         local ys = {}
         for y in pairs(byCol[k]) do ys[#ys + 1] = y end
         table.sort(ys)
@@ -139,15 +147,14 @@ local function harvest()
         end
 
         for _, y in ipairs(ys) do
-            if getCurrentWorldName() ~= world or not getLocal() then break end
+            if not alive(world) then break end
 
             if walkTo(standX(k), y) then
                 groupsOk = groupsOk + 1
-
                 local xs = byCol[k][y]
                 table.sort(xs)
                 for _, x in ipairs(xs) do
-                    if getCurrentWorldName() ~= world or not getLocal() then break end
+                    if not alive(world) then break end
                     if isReady(x, y) then
                         punchOne(x, y, world)
                         totalPunch = totalPunch + 1
@@ -158,15 +165,90 @@ local function harvest()
             end
         end
 
-        -- label pakai angka wrench: blok index k = wrench k*5+1 .. k*5+5
-        if getCurrentWorldName() == world then
-            growtopia.notify("kolom " .. (k * BLOCK_SIZE + 1) .. "-" .. (k * BLOCK_SIZE + BLOCK_SIZE) .. " done")
+        if alive(world) then
+            local from = k * CFG.blockSize + 1
+            growtopia.notify("kolom " .. from .. "-" .. (from + CFG.blockSize - 1) .. " done")
         end
     end
 
+    running = false
     growtopia.notify("selesai | titik ok: " .. groupsOk
         .. " | gagal: " .. groupsFail
         .. " | total pukulan: " .. totalPunch)
 end
 
-runThread(harvest)
+-- ===== KONTROL =====
+local function startHarvest()
+    if running then
+        growtopia.notify("sudah berjalan")
+        return
+    end
+    running = true
+    runThread(harvest)
+end
+
+local function stopHarvest()
+    running = false
+    growtopia.notify("berhenti")
+end
+
+-- ===== DIALOG CONFIG =====
+local function openConfig()
+    growtopia.sendDialog(table.concat({
+        "set_default_color|`o",
+        "add_label_with_icon|big|`wAuto Science Harvest``|left|18|",
+        "add_spacer|small|",
+        "add_text_input|cfg_scienceId|ID science|" .. CFG.scienceId .. "|6|",
+        "add_text_input|cfg_blockSize|Lebar blok|" .. CFG.blockSize .. "|2|",
+        "add_text_input|cfg_standOffset|Posisi berdiri (index)|" .. CFG.standOffset .. "|2|",
+        "add_text_input|cfg_punchGap|Jeda antar pukul (ms)|" .. CFG.punchGap .. "|5|",
+        "add_text_input|cfg_walkBase|Batas jalan dasar (ms)|" .. CFG.walkBase .. "|6|",
+        "add_checkbox|cfg_useFly|Pakai fly|" .. (CFG.useFly and "1" or "0"),
+        "add_spacer|small|",
+        "add_button|btn_start|`2Mulai``|noflags|0|0|",
+        "add_button|btn_stop|`4Stop``|noflags|0|0|",
+        "end_dialog|science_cfg|Tutup|Simpan|",
+    }, "\n"))
+end
+
+local function readNum(pkt, key, default)
+    local v = pkt:match(key .. "|(%-?%d+)")
+    return tonumber(v) or default
+end
+
+local function readConfig(pkt)
+    CFG.scienceId   = readNum(pkt, "cfg_scienceId", CFG.scienceId)
+    CFG.blockSize   = math.max(1, readNum(pkt, "cfg_blockSize", CFG.blockSize))
+    CFG.standOffset = readNum(pkt, "cfg_standOffset", CFG.standOffset)
+    CFG.punchGap    = math.max(0, readNum(pkt, "cfg_punchGap", CFG.punchGap))
+    CFG.walkBase    = math.max(0, readNum(pkt, "cfg_walkBase", CFG.walkBase))
+    local fly = pkt:match("cfg_useFly|(%d)")
+    if fly then CFG.useFly = (fly == "1") end
+end
+
+-- ===== HOOK =====
+local function onSendPacket(ptype, pkt)
+    if type(pkt) ~= "string" then return end
+
+    if pkt:find("dialog_name|science_cfg", 1, true) then
+        readConfig(pkt)
+        if pkt:find("buttonClicked|btn_start", 1, true) then
+            startHarvest()
+        elseif pkt:find("buttonClicked|btn_stop", 1, true) then
+            stopHarvest()
+        else
+            growtopia.notify("config disimpan")
+        end
+        return true
+    end
+
+    if pkt:find("text|/config", 1, true) then openConfig(); return true end
+    if pkt:find("text|/start", 1, true)  then startHarvest(); return true end
+    if pkt:find("text|/stop", 1, true)   then stopHarvest(); return true end
+end
+
+pcall(removeHook, "onsendpacket")
+addHook(onSendPacket, "onsendpacket")
+applyHook()
+
+growtopia.notify("Auto Science siap | /config /start /stop")
