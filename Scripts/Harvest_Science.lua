@@ -1,8 +1,7 @@
 -- ==========================================
--- AUTO SCIENCE HARVEST
+-- AUTO SCIENCE HARVEST (modul untuk Script Hub)
 -- repo: BoostyGG/growtopia-scripts/Scripts/Harvest_Science.lua
--- Config bisa diubah di game lewat /config
--- Perintah chat: /config  /start  /stop
+-- Dibuka lewat /menu di hub. Config lewat /config.
 -- ==========================================
 
 -- ===== CONFIG (default, bisa diubah lewat dialog /config) =====
@@ -22,6 +21,7 @@ local CFG = {
 }
 
 local running = false
+local busy = false
 
 -- ===== HELPER =====
 local function humanDelay(base, spread)
@@ -91,12 +91,11 @@ local function walkTo(ax, ay)
     return false
 end
 
--- ===== MAIN =====
-local function harvest()
+-- ===== MAIN (isi harvest) =====
+local function harvestBody()
     local world = getCurrentWorldName()
     if not getLocal() or not world or world == "" then
         growtopia.notify("masuk world dulu")
-        running = false
         return
     end
 
@@ -122,7 +121,6 @@ local function harvest()
 
     if count == 0 then
         growtopia.notify("tidak ada science yang siap panen")
-        running = false
         return
     end
 
@@ -171,14 +169,26 @@ local function harvest()
         end
     end
 
-    running = false
     growtopia.notify("selesai | titik ok: " .. groupsOk
         .. " | gagal: " .. groupsFail
         .. " | total pukulan: " .. totalPunch)
 end
 
+-- ===== WRAPPER HARVEST =====
+local function harvest()
+    busy = true
+    local ok, err = pcall(harvestBody)
+    busy = false
+    running = false
+    if not ok then growtopia.notify("error: " .. tostring(err)) end
+end
+
 -- ===== KONTROL =====
 local function startHarvest()
+    if busy then
+        growtopia.notify("masih berhenti, tunggu sebentar")
+        return
+    end
     if running then
         growtopia.notify("sudah berjalan")
         return
@@ -189,7 +199,6 @@ end
 
 local function stopHarvest()
     running = false
-    growtopia.notify("berhenti")
 end
 
 -- ===== DIALOG CONFIG =====
@@ -226,10 +235,16 @@ local function readConfig(pkt)
     if fly then CFG.useFly = (fly == "1") end
 end
 
--- ===== HOOK =====
-local function onSendPacket(ptype, pkt)
-    if type(pkt) ~= "string" then return end
+-- ===== MODUL (dipanggil oleh hub) =====
+local function start()
+    openConfig()
+end
 
+local function stop()
+    stopHarvest()
+end
+
+local function onPacket(pkt)
     if pkt:find("dialog_name|science_cfg", 1, true) then
         readConfig(pkt)
         if pkt:find("buttonClicked|btn_start", 1, true) then
@@ -241,14 +256,9 @@ local function onSendPacket(ptype, pkt)
         end
         return true
     end
-
     if pkt:find("text|/config", 1, true) then openConfig(); return true end
     if pkt:find("text|/start", 1, true)  then startHarvest(); return true end
-    if pkt:find("text|/stop", 1, true)   then stopHarvest(); return true end
+    return false
 end
 
-pcall(removeHook, "onsendpacket")
-addHook(onSendPacket, "onsendpacket")
-applyHook()
-
-growtopia.notify("Auto Science siap | /config /start /stop")
+return { start = start, stop = stop, onPacket = onPacket }
