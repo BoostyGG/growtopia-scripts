@@ -1,24 +1,26 @@
 -- ==========================================
 -- AUTO SCIENCE HARVEST (modul untuk Script Hub)
--- repo: BoostyGG/growtopia-scripts/Scripts/Harvest_Science.lua
--- Dibuka lewat /menu di hub. Config lewat /config.
+-- Config lewat /config. Perintah: /config /start /stop
 -- ==========================================
 
--- ===== CONFIG (default, bisa diubah lewat dialog /config) =====
+-- ===== CONFIG (muncul di dialog /config) =====
 local CFG = {
-    scienceId    = 928,   -- ID science station
-    blockSize    = 5,     -- lebar blok (horizontal)
-    standOffset  = 2,     -- posisi berdiri di dalam blok (index 2 = wrench 3)
-    punchCheck   = 100,   -- cek setelah pukul (ms, base)
-    punchRecheck = 100,   -- cek ulang (ms, base)
-    punchGap     = 200,   -- jeda antar pukulan (ms, base)
-    punchSpread  = 15,    -- tambahan acak untuk jeda pukul
-    walkStep     = 50,    -- jeda saat menunggu karakter jalan (ms, base)
-    walkSpread   = 30,
-    walkBase     = 5000,  -- batas waktu jalan dasar (ms)
-    walkPerTile  = 400,   -- tambahan batas waktu per tile jarak
-    useFly       = true,  -- nyalakan ModFly kalau belum aktif
+    scienceId  = 928,   -- ID science station
+    punchCheck = 100,   -- jeda setelah pukul sebelum cek tile (ms)
+    punchGap   = 200,   -- jeda antar pukulan (ms)
+    useRetry   = true,  -- pukul ulang sekali kalau tile belum berubah
+    retryDelay = 100,   -- jeda sebelum pukul ulang (ms)
+    useFly     = true,  -- nyalakan ModFly kalau belum aktif
 }
+
+-- ===== KONSTANTA (tidak di dialog) =====
+local BLOCK_SIZE    = 5     -- lebar blok, pola 5 tile
+local STAND_OFFSET  = 2     -- berdiri di tengah blok (index 2 = wrench 3)
+local WALK_BASE     = 5000  -- batas waktu jalan dasar (ms)
+local WALK_PER_TILE = 400   -- tambahan batas waktu per tile jarak (ms)
+local PUNCH_SPREAD  = 15    -- acak tambahan untuk jeda pukul (ms)
+local WALK_STEP     = 50    -- jeda saat menunggu karakter jalan (ms)
+local WALK_SPREAD   = 30    -- acak tambahan untuk jeda jalan (ms)
 
 local running = false
 local busy = false
@@ -43,31 +45,28 @@ local function isReady(x, y)
 end
 
 local function blockOf(x)
-    return x // CFG.blockSize
+    return x // BLOCK_SIZE
 end
 
 local function standX(k)
-    return k * CFG.blockSize + CFG.standOffset
+    return k * BLOCK_SIZE + STAND_OFFSET
 end
 
 -- ===== PUKUL =====
 local function punchOne(x, y, world)
     growtopia.tileChange(x, y, 18)
-    humanDelay(CFG.punchCheck, CFG.punchSpread)
+    humanDelay(CFG.punchCheck, PUNCH_SPREAD)
     if not alive(world) then return end
 
-    if isScience(x, y) then
-        humanDelay(CFG.punchRecheck, CFG.punchSpread)
+    if CFG.useRetry and isScience(x, y) then
+        humanDelay(CFG.retryDelay, PUNCH_SPREAD)
         if isScience(x, y) then
             growtopia.tileChange(x, y, 18)
-            humanDelay(CFG.punchCheck, CFG.punchSpread)
-            if isScience(x, y) then
-                humanDelay(CFG.punchRecheck, CFG.punchSpread)
-            end
+            humanDelay(CFG.punchCheck, PUNCH_SPREAD)
         end
     end
 
-    humanDelay(CFG.punchGap, CFG.punchSpread)
+    humanDelay(CFG.punchGap, PUNCH_SPREAD)
 end
 
 -- ===== JALAN =====
@@ -76,7 +75,7 @@ local function walkTo(ax, ay)
     if not p then return false end
 
     local d = math.abs(p.posX // 32 - ax) + math.abs(p.posY // 32 - ay)
-    local limit = CFG.walkBase + d * CFG.walkPerTile
+    local limit = WALK_BASE + d * WALK_PER_TILE
 
     FindPath(ax, ay)
     local t0 = getTime()
@@ -86,7 +85,7 @@ local function walkTo(ax, ay)
         if math.abs(q.posX // 32 - ax) <= 2 and math.abs(q.posY // 32 - ay) <= 2 then
             return true
         end
-        humanDelay(CFG.walkStep, CFG.walkSpread)
+        humanDelay(WALK_STEP, WALK_SPREAD)
     end
     return false
 end
@@ -107,7 +106,6 @@ local function harvestBody()
         end
     end
 
-    -- kumpulkan science siap panen: byCol[blok][y] = { x1, x2, ... }
     local byCol, count = {}, 0
     for _, t in pairs(getTiles()) do
         if t.fg == CFG.scienceId and t.readyharvest == true then
@@ -124,7 +122,6 @@ local function harvestBody()
         return
     end
 
-    -- urutan blok: kiri ke kanan
     local ks = {}
     for k in pairs(byCol) do ks[#ks + 1] = k end
     table.sort(ks)
@@ -134,7 +131,6 @@ local function harvestBody()
     for idx, k in ipairs(ks) do
         if not alive(world) then break end
 
-        -- blok pertama turun (atas ke bawah), blok berikutnya naik, begitu seterusnya
         local ys = {}
         for y in pairs(byCol[k]) do ys[#ys + 1] = y end
         table.sort(ys)
@@ -164,8 +160,8 @@ local function harvestBody()
         end
 
         if alive(world) then
-            local from = k * CFG.blockSize + 1
-            growtopia.notify("kolom " .. from .. "-" .. (from + CFG.blockSize - 1) .. " done")
+            local from = k * BLOCK_SIZE + 1
+            growtopia.notify("kolom " .. from .. "-" .. (from + BLOCK_SIZE - 1) .. " done")
         end
     end
 
@@ -174,7 +170,7 @@ local function harvestBody()
         .. " | total pukulan: " .. totalPunch)
 end
 
--- ===== WRAPPER HARVEST =====
+-- ===== WRAPPER & KONTROL =====
 local function harvest()
     busy = true
     local ok, err = pcall(harvestBody)
@@ -183,7 +179,6 @@ local function harvest()
     if not ok then growtopia.notify("error: " .. tostring(err)) end
 end
 
--- ===== KONTROL =====
 local function startHarvest()
     if busy then
         growtopia.notify("masih berhenti, tunggu sebentar")
@@ -202,17 +197,19 @@ local function stopHarvest()
 end
 
 -- ===== DIALOG CONFIG =====
+local function onOff(v) return v and "1" or "0" end
+
 local function openConfig()
     growtopia.sendDialog(table.concat({
         "set_default_color|`o",
         "add_label_with_icon|big|`wAuto Science Harvest``|left|18|",
         "add_spacer|small|",
         "add_text_input|cfg_scienceId|ID science|" .. CFG.scienceId .. "|6|",
-        "add_text_input|cfg_blockSize|Lebar blok|" .. CFG.blockSize .. "|2|",
-        "add_text_input|cfg_standOffset|Posisi berdiri (index)|" .. CFG.standOffset .. "|2|",
+        "add_text_input|cfg_punchCheck|Cek setelah pukul (ms)|" .. CFG.punchCheck .. "|5|",
         "add_text_input|cfg_punchGap|Jeda antar pukul (ms)|" .. CFG.punchGap .. "|5|",
-        "add_text_input|cfg_walkBase|Batas jalan dasar (ms)|" .. CFG.walkBase .. "|6|",
-        "add_checkbox|cfg_useFly|Pakai fly|" .. (CFG.useFly and "1" or "0"),
+        "add_checkbox|cfg_useRetry|Pukul ulang kalau belum berubah|" .. onOff(CFG.useRetry),
+        "add_text_input|cfg_retryDelay|Jeda sebelum pukul ulang (ms)|" .. CFG.retryDelay .. "|5|",
+        "add_checkbox|cfg_useFly|Pakai fly|" .. onOff(CFG.useFly),
         "add_spacer|small|",
         "add_button|btn_start|`2Mulai``|noflags|0|0|",
         "add_button|btn_stop|`4Stop``|noflags|0|0|",
@@ -226,11 +223,12 @@ local function readNum(pkt, key, default)
 end
 
 local function readConfig(pkt)
-    CFG.scienceId   = readNum(pkt, "cfg_scienceId", CFG.scienceId)
-    CFG.blockSize   = math.max(1, readNum(pkt, "cfg_blockSize", CFG.blockSize))
-    CFG.standOffset = readNum(pkt, "cfg_standOffset", CFG.standOffset)
-    CFG.punchGap    = math.max(0, readNum(pkt, "cfg_punchGap", CFG.punchGap))
-    CFG.walkBase    = math.max(0, readNum(pkt, "cfg_walkBase", CFG.walkBase))
+    CFG.scienceId  = readNum(pkt, "cfg_scienceId", CFG.scienceId)
+    CFG.punchCheck = math.max(0, readNum(pkt, "cfg_punchCheck", CFG.punchCheck))
+    CFG.punchGap   = math.max(0, readNum(pkt, "cfg_punchGap", CFG.punchGap))
+    CFG.retryDelay = math.max(0, readNum(pkt, "cfg_retryDelay", CFG.retryDelay))
+    local retry = pkt:match("cfg_useRetry|(%d)")
+    if retry then CFG.useRetry = (retry == "1") end
     local fly = pkt:match("cfg_useFly|(%d)")
     if fly then CFG.useFly = (fly == "1") end
 end
