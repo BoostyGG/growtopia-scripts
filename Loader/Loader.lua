@@ -1,13 +1,16 @@
+-- ==========================================
+-- SCRIPT HUB (dialog, pasang sekali di GL)
+-- ==========================================
 local BASE = "https://raw.githubusercontent.com/BoostyGG/growtopia-scripts/main/Scripts/"
 local INDEX_URL = BASE .. "index.txt"
 
+-- kalau hub sudah jalan, jangan pasang hook lagi: cukup refresh dan buka menu
 if _G.SCRIPT_HUB then
-    _G.SCRIPT_HUB.open = true
     _G.SCRIPT_HUB.refresh()
     return
 end
 
-local hub = { active = nil, list = {}, cache = {}, open = true, drawErr = nil }
+local hub = { active = nil, list = {}, cache = {} }
 _G.SCRIPT_HUB = hub
 
 local function prettyName(file)
@@ -28,6 +31,7 @@ local function loadIndex()
     return list
 end
 
+-- modul disimpan di cache, supaya config tidak hilang saat pindah fitur
 local function loadModule(file)
     if hub.cache[file] then return hub.cache[file] end
 
@@ -74,6 +78,26 @@ function hub.activate(file)
     growtopia.notify("aktif: " .. prettyName(file))
 end
 
+function hub.showMenu()
+    local lines = {
+        "set_default_color|`o",
+        "add_label_with_icon|big|`9==== `wScript by KITLY `9====``|left|18|",
+        "add_spacer|small|",
+    }
+    if hub.active then
+        lines[#lines + 1] = "add_textbox|`2Aktif: " .. prettyName(hub.active.file) .. "``|left|"
+        lines[#lines + 1] = "add_spacer|small|"
+    end
+    for i, file in ipairs(hub.list) do
+        local mark = (hub.active and hub.active.file == file) and "`2[aktif] " or ""
+        lines[#lines + 1] = "add_button|btn_" .. i .. "|" .. mark .. prettyName(file) .. "``|noflags|0|0|"
+    end
+    lines[#lines + 1] = "add_spacer|small|"
+    lines[#lines + 1] = "add_button|btn_stopall|`4Stop script aktif``|noflags|0|0|"
+    lines[#lines + 1] = "end_dialog|hub_menu|Tutup||"
+    growtopia.sendDialog(table.concat(lines, "\n"))
+end
+
 function hub.refresh()
     local list, err = loadIndex()
     if list then
@@ -81,78 +105,25 @@ function hub.refresh()
     else
         growtopia.notify("gagal baca daftar: " .. tostring(err))
     end
+    hub.showMenu()
 end
 
--- ===== WINDOW IMGUI =====
-local function drawWindow()
-    if not hub.open then return end
-
-    ImGui.SetNextWindowSize(ImVec2(380, 440), ImGui.Cond.Once)
-    ImGui.SetNextWindowPos(ImVec2(40, 80), ImGui.Cond.Once)
-    ImGui.Begin("Script Hub")
-
-    -- judul
-    ImGui.SetWindowFontScale(1.6)
-    ImGui.Text("SCRIPT HUB")
-    ImGui.SetWindowFontScale(1.0)
-    ImGui.Text("BY KITLY")
-    ImGui.Separator()
-    ImGui.Spacing()
-
-    -- status
-    if hub.active then
-        ImGui.Text("Aktif: " .. prettyName(hub.active.file))
-    else
-        ImGui.Text("Tidak ada script aktif")
-    end
-    ImGui.Spacing()
-
-    -- daftar fitur, satu tombol per fitur
-    local w = ImGui.GetContentRegionAvail().x
-    for i, file in ipairs(hub.list) do
-        local label = prettyName(file)
-        if hub.active and hub.active.file == file then
-            label = label .. "  [aktif]"
-        end
-        if ImGui.Button(label .. "##feat" .. i, ImVec2(w, 36)) then
-            hub.activate(file)
-        end
-    end
-
-    ImGui.Separator()
-
-    if ImGui.Button("Stop script aktif##stop", ImVec2(w, 30)) then
-        stopActive()
-        growtopia.notify("semua script dihentikan")
-    end
-    if ImGui.Button("Refresh daftar##ref", ImVec2(w, 30)) then
-        hub.refresh()
-    end
-    if ImGui.Button("Tutup window##close", ImVec2(w, 30)) then
-        hub.open = false
-    end
-
-    ImGui.End()
-end
-
-local function onDrawImGui(delta)
-    local ok, err = pcall(drawWindow)
-    if not ok and hub.drawErr ~= tostring(err) then
-        -- tampilkan error sekali saja, supaya tidak spam tiap frame
-        hub.drawErr = tostring(err)
-        growtopia.notify("error window hub: " .. hub.drawErr)
-    end
-end
-
--- ===== CHAT & TERUSKAN KE FITUR =====
 local function onSendPacket(ptype, pkt)
     if type(pkt) ~= "string" then return end
 
-    if pkt:find("text|/menu", 1, true) then
-        hub.open = true
-        hub.refresh()
+    if pkt:find("dialog_name|hub_menu", 1, true) then
+        local btn = pkt:match("buttonClicked|([%w_]+)")
+        if btn == "btn_stopall" then
+            stopActive()
+            growtopia.notify("semua script dihentikan")
+        elseif btn and btn:match("^btn_%d+$") then
+            local i = tonumber(btn:match("%d+"))
+            if hub.list[i] then hub.activate(hub.list[i]) end
+        end
         return true
     end
+
+    if pkt:find("text|/menu", 1, true) then hub.showMenu(); return true end
 
     if pkt:find("text|/stop", 1, true) then
         stopActive()
@@ -166,7 +137,6 @@ local function onSendPacket(ptype, pkt)
 end
 
 addHook(onSendPacket, "onsendpacket")
-addHook(onDrawImGui, "ondrawimgui")
 applyHook()
 
 hub.refresh()
