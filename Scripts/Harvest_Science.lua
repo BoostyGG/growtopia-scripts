@@ -260,3 +260,13 @@ local function onPacket(pkt)
 end
 
 return { start = start, stop = stop, onPacket = onPacket }
+return {
+    start = start,
+    stop = stop,
+    onPacket = onPacket,
+    commands = {
+        "/config - atur pengaturan harvest",
+        "/start - mulai harvest",
+        "/stop - hentikan harvest",
+    },
+}
