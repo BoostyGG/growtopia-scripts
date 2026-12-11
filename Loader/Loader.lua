@@ -1,10 +1,24 @@
--- ==========================================
--- SCRIPT HUB (dialog, pasang sekali di GL)
--- ==========================================
+-- Hi
 local BASE = "https://raw.githubusercontent.com/BoostyGG/growtopia-scripts/main/Scripts/"
 local INDEX_URL = BASE .. "index.txt"
 
--- kalau hub sudah jalan, jangan pasang hook lagi: cukup refresh dan buka menu
+-- perintah bawaan hub
+local HUB_CMDS = {
+    "/menu - buka menu script",
+    "/stop - hentikan script aktif",
+    "/info - daftar semua perintah",
+}
+
+-- perintah dunia (belum dibuat, untuk pengingat)
+local WORLD_CMDS = {
+    "/add [kategori] - simpan world ini",
+    "/list - daftar kategori dan world",
+    "/dellist [world] - hapus world dari kategori",
+    "/delkat [kategori] - hapus kategori",
+    "/addkat [kategori] - tambah kategori",
+}
+
+-- kalau hub sudah jalan: buka menu dan refresh, jangan pasang hook lagi
 if _G.SCRIPT_HUB then
     _G.SCRIPT_HUB.refresh()
     return
@@ -98,6 +112,39 @@ function hub.showMenu()
     growtopia.sendDialog(table.concat(lines, "\n"))
 end
 
+function hub.showInfo()
+    local lines = {
+        "set_default_color|`o",
+        "add_label_with_icon|big|`wInfo Perintah``|left|18|",
+        "add_spacer|small|",
+        "add_textbox|`9== Hub ==``|left|",
+    }
+    for _, c in ipairs(HUB_CMDS) do
+        lines[#lines + 1] = "add_textbox|" .. c .. "|left|"
+    end
+
+    -- perintah tiap script: diambil dari field commands di modul masing-masing
+    for _, file in ipairs(hub.list) do
+        local mod = loadModule(file)
+        if mod and mod.commands then
+            lines[#lines + 1] = "add_spacer|small|"
+            lines[#lines + 1] = "add_textbox|`9== " .. prettyName(file) .. " ==``|left|"
+            for _, c in ipairs(mod.commands) do
+                lines[#lines + 1] = "add_textbox|" .. c .. "|left|"
+            end
+        end
+    end
+
+    lines[#lines + 1] = "add_spacer|small|"
+    lines[#lines + 1] = "add_textbox|`9== World List (belum dibuat) ==``|left|"
+    for _, c in ipairs(WORLD_CMDS) do
+        lines[#lines + 1] = "add_textbox|" .. c .. "|left|"
+    end
+
+    lines[#lines + 1] = "end_dialog|hub_info|Tutup||"
+    growtopia.sendDialog(table.concat(lines, "\n"))
+end
+
 function hub.refresh()
     local list, err = loadIndex()
     if list then
@@ -123,7 +170,8 @@ local function onSendPacket(ptype, pkt)
         return true
     end
 
-    if pkt:find("text|/menu", 1, true) then hub.showMenu(); return true end
+    if pkt:find("text|/menu", 1, true) then hub.refresh(); return true end
+    if pkt:find("text|/info", 1, true) then hub.showInfo(); return true end
 
     if pkt:find("text|/stop", 1, true) then
         stopActive()
