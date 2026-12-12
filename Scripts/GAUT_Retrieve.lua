@@ -30,33 +30,29 @@ local function openPrefs()
     return nil
 end
 
--- ===== CONFIG (muncul di dialog /config) =====
+-- ===== CONFIG =====
 local CFG = {
-    useUT         = true,   -- ambil dari Unstable Tesseract
-    useGaia       = true,   -- ambil dari Gaia Beacon
-    blockId       = 0,      -- ID block di UT (isi sesuai item kamu)
-    seedId        = 0,      -- ID seed di Gaia (isi sesuai item kamu)
-    filter        = "",     -- ID dipisah koma. kosong = ambil semua
-    useStorage    = false,  -- true = bawa hasil ke storage world
-    storageWorld  = "",
-    dropX         = 0,      -- spot drop (di world ini, atau di storage)
-    dropY         = 0,
-    autoReconnect = true,
+    useUT    = true,   -- ambil dari Unstable Tesseract
+    useGaia  = true,   -- ambil dari Gaia Beacon
+    blockId  = 0,      -- ID block di UT (isi sesuai item kamu)
+    seedId   = 0,      -- ID seed di Gaia (isi sesuai item kamu)
+    filter   = "",     -- ID dipisah koma. kosong = ambil semua
+    dropWorld = "",    -- world spot drop (diisi lewat tombol Set posisi)
+    dropX    = 0,      -- koordinat tile spot drop
+    dropY    = 0,
 }
 
 local function loadCfg()
     local f = openPrefs()
     if not f then return end
-    CFG.useUT         = f:get("useUT", CFG.useUT) == true or f:get("useUT", "") == "true"
-    CFG.useGaia       = f:get("useGaia", CFG.useGaia) == true or f:get("useGaia", "") == "true"
-    CFG.blockId       = tonumber(f:get("blockId", CFG.blockId)) or CFG.blockId
-    CFG.seedId        = tonumber(f:get("seedId", CFG.seedId)) or CFG.seedId
-    CFG.filter        = tostring(f:get("filter", CFG.filter))
-    CFG.useStorage    = f:get("useStorage", false) == true or f:get("useStorage", "") == "true"
-    CFG.storageWorld  = tostring(f:get("storageWorld", CFG.storageWorld))
-    CFG.dropX         = tonumber(f:get("dropX", CFG.dropX)) or CFG.dropX
-    CFG.dropY         = tonumber(f:get("dropY", CFG.dropY)) or CFG.dropY
-    CFG.autoReconnect = f:get("autoReconnect", true) == true or f:get("autoReconnect", "") == "true"
+    CFG.useUT    = f:get("useUT", CFG.useUT) == true or f:get("useUT", "") == "true"
+    CFG.useGaia  = f:get("useGaia", CFG.useGaia) == true or f:get("useGaia", "") == "true"
+    CFG.blockId  = tonumber(f:get("blockId", CFG.blockId)) or CFG.blockId
+    CFG.seedId   = tonumber(f:get("seedId", CFG.seedId)) or CFG.seedId
+    CFG.filter   = tostring(f:get("filter", CFG.filter))
+    CFG.dropWorld = tostring(f:get("dropWorld", CFG.dropWorld))
+    CFG.dropX    = tonumber(f:get("dropX", CFG.dropX)) or CFG.dropX
+    CFG.dropY    = tonumber(f:get("dropY", CFG.dropY)) or CFG.dropY
 end
 
 local function saveCfg()
@@ -67,11 +63,9 @@ local function saveCfg()
     f:set("blockId", CFG.blockId)
     f:set("seedId", CFG.seedId)
     f:set("filter", CFG.filter)
-    f:set("useStorage", CFG.useStorage)
-    f:set("storageWorld", CFG.storageWorld)
+    f:set("dropWorld", CFG.dropWorld)
     f:set("dropX", CFG.dropX)
     f:set("dropY", CFG.dropY)
-    f:set("autoReconnect", CFG.autoReconnect)
     f:save()
 end
 
@@ -86,6 +80,10 @@ local filterSet = {}
 -- ===== HELPER =====
 local function humanDelay(base, spread)
     sleep(base + math.random(0, spread or 0))
+end
+
+local function alive()
+    return getLocal() ~= nil and getCurrentWorldName() == world
 end
 
 local function setFilterSet()
@@ -120,30 +118,6 @@ local function moveNear(x, y)
     return false
 end
 
--- ===== RECONNECT =====
--- kalau offline, tunggu sampai online. kalau world berubah, warp balik ke world awal
-local function ensureOnline()
-    local tries = 0
-    while running do
-        local p = getLocal()
-        if p and getCurrentWorldName() == world then return true end
-
-        if not p then
-            if not CFG.autoReconnect then return false end
-            growtopia.notify("offline, menunggu reconnect...")
-            sleep(2000)
-        else
-            growtopia.notify("world berubah, kembali ke " .. tostring(world))
-            growtopia.warpTo(world)
-            sleep(2000)
-        end
-
-        tries = tries + 1
-        if tries > 60 then return false end
-    end
-    return false
-end
-
 -- ===== HITUNG & AMBIL =====
 local function collectMachines()
     local list = {}
@@ -161,7 +135,6 @@ local function collectMachines()
     return list
 end
 
--- wrench mesin untuk membaca jumlah isi (lewat onVariant)
 local function getCount(m)
     waitingCount = true
     lastCount = 0
@@ -171,7 +144,7 @@ local function getCount(m)
     sendPacketRaw(false, { type = 3, value = 32, px = m.x, py = m.y, x = p.posX, y = p.posY })
 
     local t0 = getTime()
-    while waitingCount and getTime() - t0 < 3000 do sleep(100) end
+    while waitingCount and getTime() - t0 < 5000 do sleep(100) end
     waitingCount = false
     return lastCount
 end
@@ -198,41 +171,43 @@ local function retrieve(m, count)
     humanDelay(600, 100)
 end
 
--- ===== DROP & STORAGE =====
-local function dropHere()
-    if CFG.dropX == 0 and CFG.dropY == 0 then
-        growtopia.notify("drop spot belum diisi")
+-- ===== DROP KE SPOT =====
+local function dropAtSpot()
+    if CFG.dropWorld == "" then
+        growtopia.notify("spot belum di-set, klik Set posisi di /config")
         return
     end
-    if not moveNear(CFG.dropX, CFG.dropY) then
-        growtopia.notify("gagal jalan ke drop spot")
-        return
-    end
-    for _, id in ipairs({ CFG.blockId, CFG.seedId }) do
-        if id and id > 0 then
-            growtopia.dropItem(id)
-            humanDelay(800, 200)
+
+    local crossWorld = CFG.dropWorld ~= world
+    if crossWorld then
+        growtopia.warpTo(CFG.dropWorld)
+        local t0 = getTime()
+        while running and getCurrentWorldName() ~= CFG.dropWorld and getTime() - t0 < 10000 do
+            sleep(200)
+        end
+        if getCurrentWorldName() ~= CFG.dropWorld then
+            growtopia.notify("gagal masuk " .. CFG.dropWorld)
+            return
         end
     end
-end
 
-local function goStorage()
-    growtopia.warpTo(CFG.storageWorld)
-    local t0 = getTime()
-    while running and getCurrentWorldName() ~= CFG.storageWorld and getTime() - t0 < 10000 do
-        sleep(200)
+    if moveNear(CFG.dropX, CFG.dropY) then
+        for _, id in ipairs({ CFG.blockId, CFG.seedId }) do
+            if id and id > 0 then
+                growtopia.dropItem(id)
+                humanDelay(800, 200)
+            end
+        end
+    else
+        growtopia.notify("gagal jalan ke spot drop")
     end
-    if getCurrentWorldName() ~= CFG.storageWorld then
-        growtopia.notify("gagal masuk storage world")
-        return
-    end
 
-    dropHere()
-
-    growtopia.warpTo(world)
-    t0 = getTime()
-    while running and getCurrentWorldName() ~= world and getTime() - t0 < 10000 do
-        sleep(200)
+    if crossWorld then
+        growtopia.warpTo(world)
+        local t0 = getTime()
+        while running and getCurrentWorldName() ~= world and getTime() - t0 < 10000 do
+            sleep(200)
+        end
     end
 end
 
@@ -252,28 +227,22 @@ local function run()
 
         local got = 0
         for _, m in ipairs(list) do
-            if not running then break end
+            if not running or not alive() then break end
             waitPause()
-            if not running then break end
+            if not running or not alive() then break end
 
-            if ensureOnline() and allowed(m.kind) then
-                if moveNear(m.x, m.y + 1) then
-                    local c = getCount(m)
-                    if c > 0 then
-                        retrieve(m, c)
-                        got = got + c
-                        growtopia.notify(m.kind .. " " .. m.x .. "," .. m.y .. " -> " .. c)
-                    end
+            if allowed(m.kind) and moveNear(m.x, m.y + 1) then
+                local c = getCount(m)
+                growtopia.notify("cek " .. m.kind .. " " .. m.x .. "," .. m.y .. " -> " .. c)
+                if c > 0 then
+                    retrieve(m, c)
+                    got = got + c
                 end
             end
         end
 
-        if got > 0 and running then
-            if CFG.useStorage and CFG.storageWorld ~= "" then
-                goStorage()
-            else
-                dropHere()
-            end
+        if got > 0 and running and alive() then
+            dropAtSpot()
         end
 
         growtopia.notify("selesai | total diambil: " .. got)
@@ -313,8 +282,28 @@ local function stopRun()
     paused = false
 end
 
+-- ===== SET POSISI =====
+local function setSpot()
+    local p = getLocal()
+    local w = getCurrentWorldName()
+    if not p or not w or w == "" then
+        growtopia.notify("masuk world dulu")
+        return
+    end
+    CFG.dropWorld = w
+    CFG.dropX = p.posX // 32
+    CFG.dropY = p.posY // 32
+    saveCfg()
+    growtopia.notify("spot disimpan: " .. w .. " (" .. CFG.dropX .. "," .. CFG.dropY .. ")")
+end
+
 -- ===== DIALOG CONFIG =====
 local function onOff(v) return v and "1" or "0" end
+
+local function spotText()
+    if CFG.dropWorld == "" then return "belum di-set" end
+    return CFG.dropWorld .. " (" .. CFG.dropX .. "," .. CFG.dropY .. ")"
+end
 
 local function openConfig()
     growtopia.sendDialog(table.concat({
@@ -326,11 +315,9 @@ local function openConfig()
         "add_text_input|cfg_blockId|ID block (UT)|" .. CFG.blockId .. "|8|",
         "add_text_input|cfg_seedId|ID seed (Gaia)|" .. CFG.seedId .. "|8|",
         "add_text_input|cfg_filter|Filter ID (koma, kosong = semua)|" .. CFG.filter .. "|40|",
-        "add_checkbox|cfg_useStorage|Bawa ke storage world|" .. onOff(CFG.useStorage),
-        "add_text_input|cfg_storageWorld|Nama storage world|" .. CFG.storageWorld .. "|20|",
-        "add_text_input|cfg_dropX|Drop spot X|" .. CFG.dropX .. "|5|",
-        "add_text_input|cfg_dropY|Drop spot Y|" .. CFG.dropY .. "|5|",
-        "add_checkbox|cfg_autoReconnect|Auto reconnect|" .. onOff(CFG.autoReconnect),
+        "add_spacer|small|",
+        "add_textbox|`wSpot drop: " .. spotText() .. "``|left|",
+        "add_button|btn_setspot|`9Set posisi sekarang``|noflags|0|0|",
         "add_spacer|small|",
         "add_button|btn_start|`2Mulai``|noflags|0|0|",
         "add_button|btn_stop|`4Stop``|noflags|0|0|",
@@ -350,22 +337,11 @@ local function readText(pkt, key, default)
 end
 
 local function readConfig(pkt)
-    CFG.blockId      = readNum(pkt, "cfg_blockId", CFG.blockId)
-    CFG.seedId       = readNum(pkt, "cfg_seedId", CFG.seedId)
-    CFG.dropX        = readNum(pkt, "cfg_dropX", CFG.dropX)
-    CFG.dropY        = readNum(pkt, "cfg_dropY", CFG.dropY)
-    CFG.filter       = readText(pkt, "cfg_filter", CFG.filter)
-    CFG.storageWorld = readText(pkt, "cfg_storageWorld", CFG.storageWorld):upper()
-
-    local function flag(name)
-        local v = pkt:match("cfg_" .. name .. "|(%d)")
-        return v and v == "1"
-    end
-    if pkt:match("cfg_useUT|")       then CFG.useUT       = flag("useUT") end
-    if pkt:match("cfg_useGaia|")     then CFG.useGaia     = flag("useGaia") end
-    if pkt:match("cfg_useStorage|")  then CFG.useStorage  = flag("useStorage") end
-    if pkt:match("cfg_autoReconnect|") then CFG.autoReconnect = flag("autoReconnect") end
-
+    CFG.blockId = readNum(pkt, "cfg_blockId", CFG.blockId)
+    CFG.seedId  = readNum(pkt, "cfg_seedId", CFG.seedId)
+    CFG.filter  = readText(pkt, "cfg_filter", CFG.filter)
+    if pkt:match("cfg_useUT|")   then CFG.useUT   = pkt:match("cfg_useUT|(%d)") == "1" end
+    if pkt:match("cfg_useGaia|") then CFG.useGaia = pkt:match("cfg_useGaia|(%d)") == "1" end
     saveCfg()
 end
 
@@ -381,7 +357,10 @@ end
 local function onPacket(pkt)
     if pkt:find("dialog_name|gaut_cfg", 1, true) then
         readConfig(pkt)
-        if pkt:find("buttonClicked|btn_start", 1, true) then
+        if pkt:find("buttonClicked|btn_setspot", 1, true) then
+            setSpot()
+            openConfig()
+        elseif pkt:find("buttonClicked|btn_start", 1, true) then
             startRun()
         elseif pkt:find("buttonClicked|btn_stop", 1, true) then
             stopRun()
