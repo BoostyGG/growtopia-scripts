@@ -4,6 +4,16 @@
 -- ==========================================
 
 -- ===== CONFIG (muncul di dialog /config) =====
+local function getPrefs()
+    if Preferences then return Preferences end
+    local ok, m = pcall(require, "Preferences")
+    if ok and m then return m end
+    ok, m = pcall(require, "preferences")
+    if ok and m then return m end
+    return nil
+end
+
+local CFG_FILE = "science_cfg.json"
 local CFG = {
     scienceId  = 928,   -- ID science station
     punchCheck = 100,   -- jeda setelah pukul sebelum cek tile (ms)
@@ -12,6 +22,25 @@ local CFG = {
     retryDelay = 100,   -- jeda sebelum pukul ulang (ms)
     useFly     = true,  -- nyalakan ModFly kalau belum aktif
 }
+local function loadCfg()
+    local P = getPrefs()
+    if not P then return end
+    local ok, f = pcall(function()
+        local x = P:new(CFG_FILE)
+        pcall(function() x:load() end)
+        return x
+    end)
+    if not ok or not f then return end
+    CFG.scienceId  = tonumber(f:get("scienceId", CFG.scienceId)) or CFG.scienceId
+    CFG.punchCheck = tonumber(f:get("punchCheck", CFG.punchCheck)) or CFG.punchCheck
+    CFG.punchGap   = tonumber(f:get("punchGap", CFG.punchGap)) or CFG.punchGap
+    CFG.retryDelay = tonumber(f:get("retryDelay", CFG.retryDelay)) or CFG.retryDelay
+    local retry = f:get("useRetry", nil)
+    if retry ~= nil then CFG.useRetry = (retry == true or retry == "true") end
+    local fly = f:get("useFly", nil)
+    if fly ~= nil then CFG.useFly = (fly == true or fly == "true") end
+end
+loadCfg()
 
 -- ===== KONSTANTA (tidak di dialog) =====
 local BLOCK_SIZE    = 5     -- lebar blok, pola 5 tile
@@ -244,6 +273,23 @@ local function readConfig(pkt)
     if retry then CFG.useRetry = (retry == "1") end
     local fly = pkt:match("cfg_useFly|(%d)")
     if fly then CFG.useFly = (fly == "1") end
+end
+local function saveCfg()
+    local P = getPrefs()
+    if not P then return end
+    local ok, f = pcall(function()
+        local x = P:new(CFG_FILE)
+        pcall(function() x:load() end)
+        return x
+    end)
+    if not ok or not f then return end
+    f:set("scienceId", CFG.scienceId)
+    f:set("punchCheck", CFG.punchCheck)
+    f:set("punchGap", CFG.punchGap)
+    f:set("retryDelay", CFG.retryDelay)
+    f:set("useRetry", CFG.useRetry)
+    f:set("useFly", CFG.useFly)
+    f:save()
 end
 
 -- ===== MODUL (dipanggil oleh hub) =====
