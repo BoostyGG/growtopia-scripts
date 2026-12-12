@@ -7,6 +7,7 @@
 local GAIA_ID  = 6946
 local UT_ID    = 6948
 local CFG_FILE = "gaut_cfg.json"
+local TAKE_MAX = 200   -- jumlah yang diminta per mesin (server akan membatasi sendiri)
 
 -- ===== PREFERENCES =====
 local function getPrefs()
@@ -71,7 +72,8 @@ loadCfg()
 -- ===== STATE =====
 local running, paused, busy = false, false, false
 local world = nil
-local waitingCount, lastCount = false, -1
+local pendingDropId, pendingDropCount = 0, 0
+local dropConfirmed = false
 
 -- ===== HELPER =====
 local function humanDelay(base, spread)
@@ -101,7 +103,7 @@ local function moveNear(x, y)
     return false
 end
 
--- ===== HITUNG & AMBIL =====
+-- ===== AMBIL DARI MESIN (langsung, tanpa wrench) =====
 local function collectMachines()
     local list = {}
     for _, t in pairs(getTiles()) do
@@ -118,23 +120,7 @@ local function collectMachines()
     return list
 end
 
--- wrench mesin untuk membaca jumlah isi (lewat onVariant)
--- return -1 kalau jumlah tidak terbaca
-local function getCount(m)
-    waitingCount = true
-    lastCount = -1
-    local p = getLocal()
-    if not p then waitingCount = false; return -1 end
-
-    sendPacketRaw(false, { type = 3, value = 32, px = m.x, py = m.y, x = p.posX, y = p.posY })
-
-    local t0 = getTime()
-    while waitingCount and getTime() - t0 < 5000 do sleep(100) end
-    waitingCount = false
-    return lastCount
-end
-
-local function retrieve(m, amount)
+local function takeFrom(m)
     local dlg = (m.kind == "UT") and "itemsucker_block" or "itemsucker_seed"
 
     sendPacket(2,
@@ -151,11 +137,30 @@ local function retrieve(m, amount)
         "dialog_name|itemremovedfromsucker\n" ..
         "tilex|" .. m.x .. "|\n" ..
         "tiley|" .. m.y .. "|\n" ..
-        "itemtoremove|" .. amount .. "\n")
+        "itemtoremove|" .. TAKE_MAX .. "\n")
     humanDelay(600, 100)
 end
 
--- ===== DROP KE SPOT =====
+-- ===== DROP =====
+-- growtopia.dropItem memunculkan dialog drop_item, lalu harus dikonfirmasi di onVariant
+local function dropOne(id, count)
+    pendingDropId, pendingDropCount = id, count
+    dropConfirmed = false
+
+    growtopia.dropItem(id)
+
+    local t0 = getTime()
+    while running and not dropConfirmed and getTime() - t0 < 4000 do
+        sleep(100)
+    end
+
+    if not dropConfirmed then
+        growtopia.notify("drop ID " .. id .. " tidak terkonfirmasi")
+    end
+    pendingDropId, pendingDropCount = 0, 0
+    humanDelay(400, 100)
+end
+
 local function dropAtSpot()
     if CFG.dropWorld == "" then
         growtopia.notify("spot belum di-set, klik Set posisi di /config")
@@ -175,15 +180,17 @@ local function dropAtSpot()
         end
     end
 
-    if moveNear(CFG.dropX, CFG.dropY) then
+    if not moveNear(CFG.dropX, CFG.dropY) then
+        growtopia.notify("gagal jalan ke spot drop")
+    else
         for _, id in ipairs({ CFG.blockId, CFG.seedId }) do
             if id and id > 0 then
-                growtopia.dropItem(id)
-                humanDelay(800, 200)
+                local cnt = growtopia.checkInventoryCount(id)
+                if cnt and cnt > 0 then
+                    dropOne(id, cnt)
+                end
             end
         end
-    else
-        growtopia.notify("gagal jalan ke spot drop")
     end
 
     if crossWorld then
@@ -208,27 +215,20 @@ local function run()
         local list = collectMachines()
         growtopia.notify("mesin ditemukan: " .. #list)
 
-        local retrievedAny = false
+        local tookAny = false
         for _, m in ipairs(list) do
             if not running or not alive() then break end
             waitPause()
             if not running or not alive() then break end
 
             if moveNear(m.x, m.y + 1) then
-                local c = getCount(m)
-                if c == 0 then
-                    growtopia.notify("kosong " .. m.kind .. " " .. m.x .. "," .. m.y)
-                else
-                    local amount = (c > 0) and c or 200
-                    growtopia.notify((c > 0 and "ambil " or "ambil blind ") .. m.kind
-                        .. " " .. m.x .. "," .. m.y .. " x" .. amount)
-                    retrieve(m, amount)
-                    retrievedAny = true
-                end
+                growtopia.notify("ambil " .. m.kind .. " " .. m.x .. "," .. m.y)
+                takeFrom(m)
+                tookAny = true
             end
         end
 
-        if retrievedAny and running and alive() then
+        if tookAny and running and alive() then
             dropAtSpot()
         end
 
@@ -354,15 +354,15 @@ local function onPacket(pkt)
     return false
 end
 
--- dipanggil oleh hub untuk membaca dialog mesin (jumlah isi)
+-- dipanggil oleh hub. Menangani konfirmasi drop_item dari server
 local function onVariant(var, pkt)
-    if not waitingCount then return false end
-    if var and var.v1 == "OnDialogRequest" and type(var.v2) == "string" then
-        local dlg = var.v2
-        if dlg:find("itemsucker_seed", 1, true) or dlg:find("itemsucker_block", 1, true) then
-            lastCount = tonumber(dlg:match("contains (%d+)")) or -1
-            waitingCount = false
-        end
+    if not (var and var.v1 == "OnDialogRequest" and type(var.v2) == "string") then
+        return false
+    end
+    if var.v2:find("drop_item", 1, true) and pendingDropId ~= 0 and pendingDropCount > 0 then
+        growtopia.confirmDropItem(pendingDropId, pendingDropCount)
+        dropConfirmed = true
+        return true
     end
     return false
 end
