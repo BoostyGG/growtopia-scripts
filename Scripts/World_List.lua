@@ -2,13 +2,26 @@
 -- WORLD LIST (modul selalu aktif: /add dan /list)
 -- Default kategori: FARM dan SHOP
 -- ==========================================
-local P = Preferences or require("Preferences")
+local function getPrefs()
+    if Preferences then return Preferences end
+    local ok, m = pcall(require, "Preferences")
+    if ok and m then return m end
+    ok, m = pcall(require, "preferences")
+    if ok and m then return m end
+    return nil
+end
+
+local P = getPrefs()
+if not P then
+    growtopia.notify("World List: Preferences tidak ditemukan")
+end
 local FILE = "world_list.json"
 local DEFAULT_CATS = { "FARM", "SHOP" }
 
 local lastCats, lastWorlds = {}, {}
 
 local function store()
+    if not P then return nil end
     local f = P:new(FILE)
     pcall(function() f:load() end)
     return f
