@@ -32,27 +32,25 @@ end
 
 -- ===== CONFIG =====
 local CFG = {
-    useUT    = true,   -- ambil dari Unstable Tesseract
-    useGaia  = true,   -- ambil dari Gaia Beacon
-    blockId  = 0,      -- ID block di UT (isi sesuai item kamu)
-    seedId   = 0,      -- ID seed di Gaia (isi sesuai item kamu)
-    filter   = "",     -- ID dipisah koma. kosong = ambil semua
-    dropWorld = "",    -- world spot drop (diisi lewat tombol Set posisi)
-    dropX    = 0,      -- koordinat tile spot drop
-    dropY    = 0,
+    useUT     = true,   -- ambil dari Unstable Tesseract
+    useGaia   = true,   -- ambil dari Gaia Beacon
+    blockId   = 0,      -- ID block di UT (isi sesuai item kamu)
+    seedId    = 0,      -- ID seed di Gaia (isi sesuai item kamu)
+    dropWorld = "",     -- world spot drop (diisi lewat tombol Set posisi)
+    dropX     = 0,      -- koordinat tile spot drop
+    dropY     = 0,
 }
 
 local function loadCfg()
     local f = openPrefs()
     if not f then return end
-    CFG.useUT    = f:get("useUT", CFG.useUT) == true or f:get("useUT", "") == "true"
-    CFG.useGaia  = f:get("useGaia", CFG.useGaia) == true or f:get("useGaia", "") == "true"
-    CFG.blockId  = tonumber(f:get("blockId", CFG.blockId)) or CFG.blockId
-    CFG.seedId   = tonumber(f:get("seedId", CFG.seedId)) or CFG.seedId
-    CFG.filter   = tostring(f:get("filter", CFG.filter))
+    CFG.useUT     = f:get("useUT", CFG.useUT) == true or f:get("useUT", "") == "true"
+    CFG.useGaia   = f:get("useGaia", CFG.useGaia) == true or f:get("useGaia", "") == "true"
+    CFG.blockId   = tonumber(f:get("blockId", CFG.blockId)) or CFG.blockId
+    CFG.seedId    = tonumber(f:get("seedId", CFG.seedId)) or CFG.seedId
     CFG.dropWorld = tostring(f:get("dropWorld", CFG.dropWorld))
-    CFG.dropX    = tonumber(f:get("dropX", CFG.dropX)) or CFG.dropX
-    CFG.dropY    = tonumber(f:get("dropY", CFG.dropY)) or CFG.dropY
+    CFG.dropX     = tonumber(f:get("dropX", CFG.dropX)) or CFG.dropX
+    CFG.dropY     = tonumber(f:get("dropY", CFG.dropY)) or CFG.dropY
 end
 
 local function saveCfg()
@@ -62,7 +60,6 @@ local function saveCfg()
     f:set("useGaia", CFG.useGaia)
     f:set("blockId", CFG.blockId)
     f:set("seedId", CFG.seedId)
-    f:set("filter", CFG.filter)
     f:set("dropWorld", CFG.dropWorld)
     f:set("dropX", CFG.dropX)
     f:set("dropY", CFG.dropY)
@@ -74,8 +71,7 @@ loadCfg()
 -- ===== STATE =====
 local running, paused, busy = false, false, false
 local world = nil
-local waitingCount, lastCount = false, 0
-local filterSet = {}
+local waitingCount, lastCount = false, -1
 
 -- ===== HELPER =====
 local function humanDelay(base, spread)
@@ -84,19 +80,6 @@ end
 
 local function alive()
     return getLocal() ~= nil and getCurrentWorldName() == world
-end
-
-local function setFilterSet()
-    filterSet = {}
-    for num in tostring(CFG.filter):gmatch("%d+") do
-        filterSet[tonumber(num)] = true
-    end
-end
-
-local function allowed(kind)
-    if next(filterSet) == nil then return true end
-    local id = (kind == "UT") and CFG.blockId or CFG.seedId
-    return filterSet[id] == true
 end
 
 local function waitPause()
@@ -135,11 +118,13 @@ local function collectMachines()
     return list
 end
 
+-- wrench mesin untuk membaca jumlah isi (lewat onVariant)
+-- return -1 kalau jumlah tidak terbaca
 local function getCount(m)
     waitingCount = true
-    lastCount = 0
+    lastCount = -1
     local p = getLocal()
-    if not p then waitingCount = false; return 0 end
+    if not p then waitingCount = false; return -1 end
 
     sendPacketRaw(false, { type = 3, value = 32, px = m.x, py = m.y, x = p.posX, y = p.posY })
 
@@ -149,9 +134,8 @@ local function getCount(m)
     return lastCount
 end
 
-local function retrieve(m, count)
+local function retrieve(m, amount)
     local dlg = (m.kind == "UT") and "itemsucker_block" or "itemsucker_seed"
-    local amount = math.min(count, 200)
 
     sendPacket(2,
         "action|dialog_return\n" ..
@@ -221,31 +205,34 @@ local function run()
             return
         end
 
-        setFilterSet()
         local list = collectMachines()
         growtopia.notify("mesin ditemukan: " .. #list)
 
-        local got = 0
+        local retrievedAny = false
         for _, m in ipairs(list) do
             if not running or not alive() then break end
             waitPause()
             if not running or not alive() then break end
 
-            if allowed(m.kind) and moveNear(m.x, m.y + 1) then
+            if moveNear(m.x, m.y + 1) then
                 local c = getCount(m)
-                growtopia.notify("cek " .. m.kind .. " " .. m.x .. "," .. m.y .. " -> " .. c)
-                if c > 0 then
-                    retrieve(m, c)
-                    got = got + c
+                if c == 0 then
+                    growtopia.notify("kosong " .. m.kind .. " " .. m.x .. "," .. m.y)
+                else
+                    local amount = (c > 0) and c or 200
+                    growtopia.notify((c > 0 and "ambil " or "ambil blind ") .. m.kind
+                        .. " " .. m.x .. "," .. m.y .. " x" .. amount)
+                    retrieve(m, amount)
+                    retrievedAny = true
                 end
             end
         end
 
-        if got > 0 and running and alive() then
+        if retrievedAny and running and alive() then
             dropAtSpot()
         end
 
-        growtopia.notify("selesai | total diambil: " .. got)
+        growtopia.notify("selesai")
     end)
 
     busy = false
@@ -314,7 +301,6 @@ local function openConfig()
         "add_checkbox|cfg_useGaia|Ambil dari Gaia|" .. onOff(CFG.useGaia),
         "add_text_input|cfg_blockId|ID block (UT)|" .. CFG.blockId .. "|8|",
         "add_text_input|cfg_seedId|ID seed (Gaia)|" .. CFG.seedId .. "|8|",
-        "add_text_input|cfg_filter|Filter ID (koma, kosong = semua)|" .. CFG.filter .. "|40|",
         "add_spacer|small|",
         "add_textbox|`wSpot drop: " .. spotText() .. "``|left|",
         "add_button|btn_setspot|`9Set posisi sekarang``|noflags|0|0|",
@@ -330,16 +316,9 @@ local function readNum(pkt, key, default)
     return tonumber(v) or default
 end
 
-local function readText(pkt, key, default)
-    local v = pkt:match(key .. "|([^|\n]*)")
-    if v == nil then return default end
-    return v
-end
-
 local function readConfig(pkt)
     CFG.blockId = readNum(pkt, "cfg_blockId", CFG.blockId)
     CFG.seedId  = readNum(pkt, "cfg_seedId", CFG.seedId)
-    CFG.filter  = readText(pkt, "cfg_filter", CFG.filter)
     if pkt:match("cfg_useUT|")   then CFG.useUT   = pkt:match("cfg_useUT|(%d)") == "1" end
     if pkt:match("cfg_useGaia|") then CFG.useGaia = pkt:match("cfg_useGaia|(%d)") == "1" end
     saveCfg()
@@ -381,7 +360,7 @@ local function onVariant(var, pkt)
     if var and var.v1 == "OnDialogRequest" and type(var.v2) == "string" then
         local dlg = var.v2
         if dlg:find("itemsucker_seed", 1, true) or dlg:find("itemsucker_block", 1, true) then
-            lastCount = tonumber(dlg:match("contains (%d+)")) or 0
+            lastCount = tonumber(dlg:match("contains (%d+)")) or -1
             waitingCount = false
         end
     end
