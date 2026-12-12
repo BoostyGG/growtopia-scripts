@@ -3,7 +3,7 @@
 -- Config lewat /config. Perintah: /config /start /stop
 -- ==========================================
 
--- ===== CONFIG (muncul di dialog /config) =====
+-- ===== PREFERENCES =====
 local function getPrefs()
     if Preferences then return Preferences end
     local ok, m = pcall(require, "Preferences")
@@ -14,6 +14,20 @@ local function getPrefs()
 end
 
 local CFG_FILE = "science_cfg.json"
+
+local function openPrefs()
+    local P = getPrefs()
+    if not P then return nil end
+    local ok, f = pcall(function()
+        local x = P:new(CFG_FILE)
+        pcall(function() x:load() end)
+        return x
+    end)
+    if ok then return f end
+    return nil
+end
+
+-- ===== CONFIG (muncul di dialog /config) =====
 local CFG = {
     scienceId  = 928,   -- ID science station
     punchCheck = 100,   -- jeda setelah pukul sebelum cek tile (ms)
@@ -22,15 +36,10 @@ local CFG = {
     retryDelay = 100,   -- jeda sebelum pukul ulang (ms)
     useFly     = true,  -- nyalakan ModFly kalau belum aktif
 }
+
 local function loadCfg()
-    local P = getPrefs()
-    if not P then return end
-    local ok, f = pcall(function()
-        local x = P:new(CFG_FILE)
-        pcall(function() x:load() end)
-        return x
-    end)
-    if not ok or not f then return end
+    local f = openPrefs()
+    if not f then return end
     CFG.scienceId  = tonumber(f:get("scienceId", CFG.scienceId)) or CFG.scienceId
     CFG.punchCheck = tonumber(f:get("punchCheck", CFG.punchCheck)) or CFG.punchCheck
     CFG.punchGap   = tonumber(f:get("punchGap", CFG.punchGap)) or CFG.punchGap
@@ -40,6 +49,19 @@ local function loadCfg()
     local fly = f:get("useFly", nil)
     if fly ~= nil then CFG.useFly = (fly == true or fly == "true") end
 end
+
+local function saveCfg()
+    local f = openPrefs()
+    if not f then return end
+    f:set("scienceId", CFG.scienceId)
+    f:set("punchCheck", CFG.punchCheck)
+    f:set("punchGap", CFG.punchGap)
+    f:set("retryDelay", CFG.retryDelay)
+    f:set("useRetry", CFG.useRetry)
+    f:set("useFly", CFG.useFly)
+    f:save()
+end
+
 loadCfg()
 
 -- ===== KONSTANTA (tidak di dialog) =====
@@ -122,14 +144,6 @@ end
 
 -- ===== MAIN (isi harvest) =====
 local function harvestBody()
-    if CFG.useFly then
-    local okFly, fly = pcall(getValue, 0, "ModFly")
-    if not (okFly and fly) then
-        editToggle("ModFly", true)
-        flyByUs = true
-        humanDelay(300, 30)
-    end
-end
     local world = getCurrentWorldName()
     if not getLocal() or not world or world == "" then
         growtopia.notify("masuk world dulu")
@@ -140,6 +154,7 @@ end
         local okFly, fly = pcall(getValue, 0, "ModFly")
         if not (okFly and fly) then
             editToggle("ModFly", true)
+            flyByUs = true
             humanDelay(300, 30)
         end
     end
@@ -273,26 +288,7 @@ local function readConfig(pkt)
     if retry then CFG.useRetry = (retry == "1") end
     local fly = pkt:match("cfg_useFly|(%d)")
     if fly then CFG.useFly = (fly == "1") end
-    local function readConfig(pkt)
     saveCfg()
-end
-end
-local function saveCfg()
-    local P = getPrefs()
-    if not P then return end
-    local ok, f = pcall(function()
-        local x = P:new(CFG_FILE)
-        pcall(function() x:load() end)
-        return x
-    end)
-    if not ok or not f then return end
-    f:set("scienceId", CFG.scienceId)
-    f:set("punchCheck", CFG.punchCheck)
-    f:set("punchGap", CFG.punchGap)
-    f:set("retryDelay", CFG.retryDelay)
-    f:set("useRetry", CFG.useRetry)
-    f:set("useFly", CFG.useFly)
-    f:save()
 end
 
 -- ===== MODUL (dipanggil oleh hub) =====
@@ -321,7 +317,6 @@ local function onPacket(pkt)
     return false
 end
 
-return { start = start, stop = stop, onPacket = onPacket }
 return {
     start = start,
     stop = stop,
