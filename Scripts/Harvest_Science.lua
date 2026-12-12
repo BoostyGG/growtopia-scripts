@@ -273,6 +273,9 @@ local function readConfig(pkt)
     if retry then CFG.useRetry = (retry == "1") end
     local fly = pkt:match("cfg_useFly|(%d)")
     if fly then CFG.useFly = (fly == "1") end
+    local function readConfig(pkt)
+    saveCfg()
+end
 end
 local function saveCfg()
     local P = getPrefs()
