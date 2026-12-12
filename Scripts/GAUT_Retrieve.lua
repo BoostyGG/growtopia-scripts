@@ -122,6 +122,12 @@ end
 
 local function takeFrom(m)
     local dlg = (m.kind == "UT") and "itemsucker_block" or "itemsucker_seed"
+    local p = getLocal()
+    if not p then return end
+
+    -- wrench hanya untuk membuka dialog mesin, jumlahnya tidak dibaca
+    sendPacketRaw(false, { type = 3, value = 32, px = m.x, py = m.y, x = p.posX, y = p.posY })
+    humanDelay(700, 150)
 
     sendPacket(2,
         "action|dialog_return\n" ..
