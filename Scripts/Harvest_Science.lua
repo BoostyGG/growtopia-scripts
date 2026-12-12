@@ -23,6 +23,7 @@ local WALK_STEP     = 50    -- jeda saat menunggu karakter jalan (ms)
 local WALK_SPREAD   = 30    -- acak tambahan untuk jeda jalan (ms)
 
 local running = false
+local flyByUs = false
 local busy = false
 
 -- ===== HELPER =====
@@ -92,6 +93,14 @@ end
 
 -- ===== MAIN (isi harvest) =====
 local function harvestBody()
+    if CFG.useFly then
+    local okFly, fly = pcall(getValue, 0, "ModFly")
+    if not (okFly and fly) then
+        editToggle("ModFly", true)
+        flyByUs = true
+        humanDelay(300, 30)
+    end
+end
     local world = getCurrentWorldName()
     if not getLocal() or not world or world == "" then
         growtopia.notify("masuk world dulu")
@@ -176,6 +185,10 @@ local function harvest()
     local ok, err = pcall(harvestBody)
     busy = false
     running = false
+    if flyByUs then
+        pcall(editToggle, "ModFly", false)
+        flyByUs = false
+    end
     if not ok then growtopia.notify("error: " .. tostring(err)) end
 end
 
