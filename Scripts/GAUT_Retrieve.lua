@@ -7,7 +7,7 @@
 local GAIA_ID  = 6946
 local UT_ID    = 6948
 local CFG_FILE = "gaut_cfg.json"
-local TAKE_MAX = 200   -- jumlah yang diminta per mesin (server akan membatasi sendiri)
+local TAKE_MAX = 200
 
 -- ===== PREFERENCES =====
 local function getPrefs()
@@ -35,10 +35,9 @@ end
 local CFG = {
     useUT     = true,   -- ambil dari Unstable Tesseract
     useGaia   = true,   -- ambil dari Gaia Beacon
-    blockId   = 0,      -- ID block di UT (isi sesuai item kamu)
-    seedId    = 0,      -- ID seed di Gaia (isi sesuai item kamu)
+    filter    = "",     -- ID item dipisah koma. kosong = ambil semua
     dropWorld = "",     -- world spot drop (diisi lewat tombol Set posisi)
-    dropX     = 0,      -- koordinat tile spot drop
+    dropX     = 0,
     dropY     = 0,
 }
 
@@ -47,8 +46,7 @@ local function loadCfg()
     if not f then return end
     CFG.useUT     = f:get("useUT", CFG.useUT) == true or f:get("useUT", "") == "true"
     CFG.useGaia   = f:get("useGaia", CFG.useGaia) == true or f:get("useGaia", "") == "true"
-    CFG.blockId   = tonumber(f:get("blockId", CFG.blockId)) or CFG.blockId
-    CFG.seedId    = tonumber(f:get("seedId", CFG.seedId)) or CFG.seedId
+    CFG.filter    = tostring(f:get("filter", CFG.filter))
     CFG.dropWorld = tostring(f:get("dropWorld", CFG.dropWorld))
     CFG.dropX     = tonumber(f:get("dropX", CFG.dropX)) or CFG.dropX
     CFG.dropY     = tonumber(f:get("dropY", CFG.dropY)) or CFG.dropY
@@ -59,8 +57,7 @@ local function saveCfg()
     if not f then return end
     f:set("useUT", CFG.useUT)
     f:set("useGaia", CFG.useGaia)
-    f:set("blockId", CFG.blockId)
-    f:set("seedId", CFG.seedId)
+    f:set("filter", CFG.filter)
     f:set("dropWorld", CFG.dropWorld)
     f:set("dropX", CFG.dropX)
     f:set("dropY", CFG.dropY)
@@ -72,8 +69,12 @@ loadCfg()
 -- ===== STATE =====
 local running, paused, busy = false, false, false
 local world = nil
+local waitingDialog = false
+local dialogInfo = nil         -- { count, itemId, name } dari dialog mesin
+local dropIds = {}             -- ID item yang diambil di run ini
 local pendingDropId, pendingDropCount = 0, 0
 local dropConfirmed = false
+local filterSet = {}
 
 -- ===== HELPER =====
 local function humanDelay(base, spread)
@@ -86,6 +87,18 @@ end
 
 local function waitPause()
     while paused and running do sleep(200) end
+end
+
+local function setFilterSet()
+    filterSet = {}
+    for num in tostring(CFG.filter):gmatch("%d+") do
+        filterSet[tonumber(num)] = true
+    end
+end
+
+local function allowed(itemId)
+    if next(filterSet) == nil then return true end
+    return filterSet[itemId] == true
 end
 
 -- ===== JALAN =====
@@ -103,7 +116,7 @@ local function moveNear(x, y)
     return false
 end
 
--- ===== AMBIL DARI MESIN (langsung, tanpa wrench) =====
+-- ===== MESIN =====
 local function collectMachines()
     local list = {}
     for _, t in pairs(getTiles()) do
@@ -120,14 +133,43 @@ local function collectMachines()
     return list
 end
 
+-- buka dialog mesin (wrench), baca isinya, lalu ambil kalau lolos filter
+-- return: jumlah yang diminta, ID item
 local function takeFrom(m)
-    local dlg = (m.kind == "UT") and "itemsucker_block" or "itemsucker_seed"
     local p = getLocal()
-    if not p then return end
+    if not p then return 0, 0 end
+    local dlg = (m.kind == "UT") and "itemsucker_block" or "itemsucker_seed"
 
-    -- wrench hanya untuk membuka dialog mesin, jumlahnya tidak dibaca
+    waitingDialog = true
+    dialogInfo = nil
     sendPacketRaw(false, { type = 3, value = 32, px = m.x, py = m.y, x = p.posX, y = p.posY })
-    humanDelay(700, 150)
+
+    local t0 = getTime()
+    while waitingDialog and getTime() - t0 < 3000 do sleep(100) end
+    waitingDialog = false
+
+    if not dialogInfo then
+        growtopia.notify("dialog " .. m.kind .. " tidak terbaca, dilewati")
+        return 0, 0
+    end
+
+    local info = dialogInfo
+    if info.count == 0 then
+        growtopia.notify("kosong " .. m.kind .. " " .. m.x .. "," .. m.y)
+        return 0, 0
+    end
+
+    if not allowed(info.itemId) then
+        sendPacket(2,
+            "action|dialog_return\n" ..
+            "dialog_name|" .. dlg .. "\n" ..
+            "tilex|" .. m.x .. "|\n" ..
+            "tiley|" .. m.y .. "|\n" ..
+            "buttonClicked|close\n")
+        return 0, 0
+    end
+
+    local amount = (info.count > 0) and math.min(info.count, TAKE_MAX) or TAKE_MAX
 
     sendPacket(2,
         "action|dialog_return\n" ..
@@ -143,12 +185,13 @@ local function takeFrom(m)
         "dialog_name|itemremovedfromsucker\n" ..
         "tilex|" .. m.x .. "|\n" ..
         "tiley|" .. m.y .. "|\n" ..
-        "itemtoremove|" .. TAKE_MAX .. "\n")
+        "itemtoremove|" .. amount .. "\n")
     humanDelay(600, 100)
+
+    return amount, info.itemId
 end
 
 -- ===== DROP =====
--- growtopia.dropItem memunculkan dialog drop_item, lalu harus dikonfirmasi di onVariant
 local function dropOne(id, count)
     pendingDropId, pendingDropCount = id, count
     dropConfirmed = false
@@ -189,12 +232,10 @@ local function dropAtSpot()
     if not moveNear(CFG.dropX, CFG.dropY) then
         growtopia.notify("gagal jalan ke spot drop")
     else
-        for _, id in ipairs({ CFG.blockId, CFG.seedId }) do
-            if id and id > 0 then
-                local cnt = growtopia.checkInventoryCount(id)
-                if cnt and cnt > 0 then
-                    dropOne(id, cnt)
-                end
+        for id in pairs(dropIds) do
+            local cnt = growtopia.checkInventoryCount(id)
+            if cnt and cnt > 0 then
+                dropOne(id, cnt)
             end
         end
     end
@@ -218,27 +259,33 @@ local function run()
             return
         end
 
+        setFilterSet()
+        dropIds = {}
+
         local list = collectMachines()
         growtopia.notify("mesin ditemukan: " .. #list)
 
-        local tookAny = false
+        local took = 0
         for _, m in ipairs(list) do
             if not running or not alive() then break end
             waitPause()
             if not running or not alive() then break end
 
             if moveNear(m.x, m.y + 1) then
-                growtopia.notify("ambil " .. m.kind .. " " .. m.x .. "," .. m.y)
-                takeFrom(m)
-                tookAny = true
+                local amount, itemId = takeFrom(m)
+                if amount > 0 then
+                    took = took + amount
+                    if itemId and itemId > 0 then dropIds[itemId] = true end
+                    growtopia.notify("ambil " .. m.kind .. " " .. m.x .. "," .. m.y .. " x" .. amount)
+                end
             end
         end
 
-        if tookAny and running and alive() then
+        if took > 0 and running and alive() then
             dropAtSpot()
         end
 
-        growtopia.notify("selesai")
+        growtopia.notify("selesai | total diambil: " .. took)
     end)
 
     busy = false
@@ -305,8 +352,7 @@ local function openConfig()
         "add_spacer|small|",
         "add_checkbox|cfg_useUT|Ambil dari UT|" .. onOff(CFG.useUT),
         "add_checkbox|cfg_useGaia|Ambil dari Gaia|" .. onOff(CFG.useGaia),
-        "add_text_input|cfg_blockId|ID block (UT)|" .. CFG.blockId .. "|8|",
-        "add_text_input|cfg_seedId|ID seed (Gaia)|" .. CFG.seedId .. "|8|",
+        "add_text_input|cfg_filter|Filter ID item (koma, kosong = semua)|" .. CFG.filter .. "|40|",
         "add_spacer|small|",
         "add_textbox|`wSpot drop: " .. spotText() .. "``|left|",
         "add_button|btn_setspot|`9Set posisi sekarang``|noflags|0|0|",
@@ -317,16 +363,17 @@ local function openConfig()
     }, "\n"))
 end
 
-local function readNum(pkt, key, default)
-    local v = pkt:match(key .. "|(%-?%d+)")
-    return tonumber(v) or default
+local function readText(pkt, key, default)
+    local v = pkt:match(key .. "|([^|\n]*)")
+    if v == nil then return default end
+    return v
 end
 
 local function readConfig(pkt)
-    CFG.blockId = readNum(pkt, "cfg_blockId", CFG.blockId)
-    CFG.seedId  = readNum(pkt, "cfg_seedId", CFG.seedId)
     if pkt:match("cfg_useUT|")   then CFG.useUT   = pkt:match("cfg_useUT|(%d)") == "1" end
     if pkt:match("cfg_useGaia|") then CFG.useGaia = pkt:match("cfg_useGaia|(%d)") == "1" end
+    CFG.filter = readText(pkt, "cfg_filter", CFG.filter)
+    setFilterSet()
     saveCfg()
 end
 
@@ -360,12 +407,23 @@ local function onPacket(pkt)
     return false
 end
 
--- dipanggil oleh hub. Menangani konfirmasi drop_item dari server
+-- dipanggil oleh hub. Membaca dialog mesin dan mengonfirmasi drop_item
 local function onVariant(var, pkt)
     if not (var and var.v1 == "OnDialogRequest" and type(var.v2) == "string") then
         return false
     end
-    if var.v2:find("drop_item", 1, true) and pendingDropId ~= 0 and pendingDropCount > 0 then
+    local dlg = var.v2
+
+    if waitingDialog and (dlg:find("itemsucker_seed", 1, true) or dlg:find("itemsucker_block", 1, true)) then
+        local count = tonumber(dlg:match("contains (%d+)")) or -1
+        local itemId = tonumber(dlg:match("add_label_with_icon|%w+|[^|]*|%w+|(%d+)|")) or 0
+        local name = dlg:match("`%d([^`]+)``")
+        dialogInfo = { count = count, itemId = itemId, name = name }
+        waitingDialog = false
+        return false
+    end
+
+    if dlg:find("drop_item", 1, true) and pendingDropId ~= 0 and pendingDropCount > 0 then
         growtopia.confirmDropItem(pendingDropId, pendingDropCount)
         dropConfirmed = true
         return true
