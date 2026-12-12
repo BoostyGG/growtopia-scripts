@@ -194,7 +194,16 @@ local function onSendPacket(ptype, pkt)
         if hub.active.mod.onPacket(pkt) then return true end
     end
 end
+local function onVariant(var, pkt)
+    for _, a in ipairs(hub.always) do
+        if a.mod.onVariant and a.mod.onVariant(var, pkt) then return true end
+    end
+    if hub.active and hub.active.mod.onVariant then
+        if hub.active.mod.onVariant(var, pkt) then return true end
+    end
+end
 
+addHook(onVariant, "onvariant")
 addHook(onSendPacket, "onsendpacket")
 applyHook()
 
