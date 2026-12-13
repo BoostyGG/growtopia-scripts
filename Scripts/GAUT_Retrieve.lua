@@ -1,6 +1,8 @@
 -- ==========================================
 -- GAUT CUSTOM (modul untuk Script Hub)
 -- Gaia Beacon (6946) & Unstable Tesseract (6948)
+-- Alur: buka mesin kiri -> kanan, ambil 200 per putaran,
+-- kalau habis lanjut ke mesin berikutnya, lalu drop di spot
 -- Perintah: /config /start /pause /stop
 -- ==========================================
 
@@ -35,7 +37,6 @@ end
 local CFG = {
     useUT     = true,   -- ambil dari Unstable Tesseract
     useGaia   = true,   -- ambil dari Gaia Beacon
-    autoMode  = true,   -- true = scan & wrench otomatis, false = kamu wrench sendiri
     filter    = "",     -- ID item dipisah koma. kosong = semua
     dropWorld = "",     -- spot drop (diisi lewat tombol Set posisi)
     dropX     = 0,
@@ -47,7 +48,6 @@ local function loadCfg()
     if not f then return end
     CFG.useUT     = f:get("useUT", CFG.useUT) == true or f:get("useUT", "") == "true"
     CFG.useGaia   = f:get("useGaia", CFG.useGaia) == true or f:get("useGaia", "") == "true"
-    CFG.autoMode  = f:get("autoMode", CFG.autoMode) == true or f:get("autoMode", "") == "true"
     CFG.filter    = tostring(f:get("filter", CFG.filter))
     CFG.dropWorld = tostring(f:get("dropWorld", CFG.dropWorld))
     CFG.dropX     = tonumber(f:get("dropX", CFG.dropX)) or CFG.dropX
@@ -59,7 +59,6 @@ local function saveCfg()
     if not f then return end
     f:set("useUT", CFG.useUT)
     f:set("useGaia", CFG.useGaia)
-    f:set("autoMode", CFG.autoMode)
     f:set("filter", CFG.filter)
     f:set("dropWorld", CFG.dropWorld)
     f:set("dropX", CFG.dropX)
@@ -71,13 +70,13 @@ loadCfg()
 
 -- ===== STATE =====
 local running, paused, busy = false, false, false
-local manualBusy = false
 local world = nil
 local filterSet = {}
-local waitingFor = nil     -- mesin yang sedang kita wrench (mode auto)
-local dialogReady = false
+local waitingDialog = false
 local dialogData = nil
-local dropIds = {}         -- ID item yang sudah diambil dan perlu di-drop
+local dropIds = {}
+local pendingDropId, pendingDropCount = 0, 0
+local dropConfirmed = false
 
 -- ===== HELPER =====
 local function note(teks)
@@ -108,12 +107,6 @@ local function allowed(itemId)
     return filterSet[itemId] == true
 end
 
-local function wanted(kind)
-    if kind == "UT" then return CFG.useUT end
-    if kind == "GAIA" then return CFG.useGaia end
-    return false
-end
-
 -- ===== JALAN =====
 local function moveNear(x, y)
     FindPath(x, y)
@@ -129,7 +122,7 @@ local function moveNear(x, y)
     return false
 end
 
--- ===== ISI TAS (verifikasi, bukan dari dialog) =====
+-- ===== ISI TAS =====
 local function jumlahTas(id)
     local ok, inv = pcall(getInventory)
     if not ok or type(inv) ~= "table" then return 0 end
@@ -139,13 +132,13 @@ local function jumlahTas(id)
     return 0
 end
 
+-- tunggu sampai jumlah di tas bertambah, return berapa yang masuk
 local function tungguTas(id, sebelum)
     local t = 0
     while running and t < 5000 do
         sleep(250)
         t = t + 250
-        local now = jumlahTas(id)
-        if now > sebelum then
+        if jumlahTas(id) > sebelum then
             sleep(300)
             return jumlahTas(id) - sebelum
         end
@@ -153,15 +146,42 @@ local function tungguTas(id, sebelum)
     return 0
 end
 
--- ===== AMBIL =====
--- wrench dulu untuk membuka dialog, lalu kirim retrieve dan jumlahnya
-local function takeFrom(d, amount)
+-- ===== MESIN =====
+local function collectMachines()
+    local list = {}
+    for _, t in pairs(getTiles()) do
+        if t.fg == ID_UT and CFG.useUT then
+            list[#list + 1] = { kind = "UT", x = t.x, y = t.y }
+        elseif t.fg == ID_GAIA and CFG.useGaia then
+            list[#list + 1] = { kind = "GAIA", x = t.x, y = t.y }
+        end
+    end
+    -- kiri ke kanan, lalu atas ke bawah
+    table.sort(list, function(a, b)
+        if a.x ~= b.x then return a.x < b.x end
+        return a.y < b.y
+    end)
+    return list
+end
+
+-- wrench mesin untuk membuka dialog, return data dialog (atau nil)
+local function bukaMesin(m)
+    if not moveNear(m.x, m.y + 1) then return nil end
     local p = getLocal()
-    if not p then return end
+    if not p then return nil end
 
-    sendPacketRaw(false, { type = 3, value = 32, px = d.x, py = d.y, x = p.posX, y = p.posY })
-    humanDelay(400, 100)
+    waitingDialog = true
+    dialogData = nil
+    sendPacketRaw(false, { type = 3, value = 32, px = m.x, py = m.y, x = p.posX, y = p.posY })
 
+    local t0 = getTime()
+    while running and waitingDialog and getTime() - t0 < 3000 do sleep(100) end
+    waitingDialog = false
+    return dialogData
+end
+
+-- kirim perintah ambil untuk dialog yang sedang terbuka
+local function kirimAmbil(d, amount)
     sendPacket(2, table.concat({
         "action|dialog_return",
         "dialog_name|" .. d.dlg,
@@ -182,50 +202,72 @@ local function takeFrom(d, amount)
         "itemtoremove|" .. amount,
         ""
     }, "\n"))
+    humanDelay(400, 100)
 end
 
--- ambil semua isi satu mesin, verifikasi tiap langkah lewat tas
-local function ambilSemua(d)
-    if not allowed(d.itemId) then
-        note("mesin " .. d.kind .. " dilewati (filter)")
-        return 0
-    end
-    if d.count <= 0 then
-        note("mesin " .. d.kind .. " kosong")
-        return 0
-    end
-
-    local sisa = d.count
+-- ambil satu mesin sampai habis. return total yang masuk tas
+local function ambilMesin(m)
     local total = 0
-    while running and alive() and sisa > 0 do
-        local amount = math.min(sisa, TAKE_MAX)
+    while running and alive() do
+        waitPause()
+        if not running or not alive() then break end
+
+        local d = bukaMesin(m)
+        if not d then
+            note("dialog " .. m.kind .. " " .. m.x .. "," .. m.y .. " tidak muncul, dilewati")
+            break
+        end
+        if not allowed(d.itemId) then
+            note(m.kind .. " dilewati (filter)")
+            break
+        end
+        if d.count == 0 then
+            note(m.kind .. " " .. m.x .. "," .. m.y .. " kosong")
+            break
+        end
+
+        local amount = (d.count > 0) and math.min(d.count, TAKE_MAX) or TAKE_MAX
         local got = 0
         for coba = 1, 3 do
             if not running then break end
             local sebelum = jumlahTas(d.itemId)
-            takeFrom(d, amount)
+            kirimAmbil(d, amount)
             got = tungguTas(d.itemId, sebelum)
             if got > 0 then break end
         end
+
         if got <= 0 then
             note("item tidak masuk tas, berhenti di mesin ini")
             break
         end
+
         total = total + got
-        sisa = sisa - got
-        dropIds[d.itemId] = true
+        if d.itemId and d.itemId > 0 then dropIds[d.itemId] = true end
+        note(m.kind .. " " .. m.x .. "," .. m.y .. " ambil " .. got)
+
+        -- kurang dari 200 = mesin sudah habis, lanjut ke mesin berikutnya
+        -- tepat 200 = kemungkinan masih ada isi, buka mesin yang sama lagi
+        if got < amount then break end
     end
-    note(d.kind .. " " .. d.x .. "," .. d.y .. " total " .. total)
     return total
 end
 
--- ===== DROP DI SPOT =====
-local function dropKe(id, n)
-    if id <= 0 or n <= 0 then return end
-    sendPacket(2, "action|drop\nitemID|" .. id)
-    humanDelay(200, 50)
-    sendPacket(2, "action|dialog_return\ndialog_name|drop_item\nitemID|" .. id .. "|\ncount|" .. n .. "\n")
-    humanDelay(500, 100)
+-- ===== DROP =====
+-- growtopia.dropItem memunculkan dialog drop_item, lalu harus dikonfirmasi di onVariant
+local function dropOne(id, count)
+    pendingDropId, pendingDropCount = id, count
+    dropConfirmed = false
+    growtopia.dropItem(id)
+
+    local t0 = getTime()
+    while running and not dropConfirmed and getTime() - t0 < 4000 do
+        sleep(100)
+    end
+    if not dropConfirmed then
+        note("drop ID " .. id .. " tidak terkonfirmasi")
+    end
+    pendingDropId, pendingDropCount = 0, 0
+    humanDelay(400, 100)
 end
 
 local function dropAtSpot()
@@ -249,12 +291,12 @@ local function dropAtSpot()
 
     if moveNear(CFG.dropX, CFG.dropY) then
         for id in pairs(dropIds) do
-            dropKe(id, jumlahTas(id))
+            local cnt = jumlahTas(id)
+            if cnt > 0 then dropOne(id, cnt) end
         end
     else
         note("gagal jalan ke spot drop")
     end
-    dropIds = {}
 
     if crossWorld then
         growtopia.warpTo(world)
@@ -263,45 +305,6 @@ local function dropAtSpot()
             sleep(200)
         end
     end
-end
-
--- ===== MODE AUTO =====
-local function collectMachines()
-    local list = {}
-    for _, t in pairs(getTiles()) do
-        if t.fg == ID_UT and CFG.useUT then
-            list[#list + 1] = { kind = "UT", x = t.x, y = t.y }
-        elseif t.fg == ID_GAIA and CFG.useGaia then
-            list[#list + 1] = { kind = "GAIA", x = t.x, y = t.y }
-        end
-    end
-    table.sort(list, function(a, b)
-        if a.x ~= b.x then return a.x < b.x end
-        return a.y < b.y
-    end)
-    return list
-end
-
-local function autoMesin(m)
-    if not moveNear(m.x, m.y + 1) then return end
-
-    -- wrench untuk membuka dialog, lalu tunggu onVariant mengisi dialogData
-    waitingFor = m
-    dialogReady = false
-    dialogData = nil
-    local p = getLocal()
-    if not p then waitingFor = nil; return end
-    sendPacketRaw(false, { type = 3, value = 32, px = m.x, py = m.y, x = p.posX, y = p.posY })
-
-    local t0 = getTime()
-    while running and not dialogReady and getTime() - t0 < 3000 do sleep(100) end
-    waitingFor = nil
-
-    if not dialogReady or not dialogData then
-        note("dialog " .. m.kind .. " tidak muncul, lewati")
-        return
-    end
-    ambilSemua(dialogData)
 end
 
 -- ===== MAIN =====
@@ -317,35 +320,27 @@ local function run()
         setFilterSet()
         dropIds = {}
 
-        if CFG.autoMode then
-            local list = collectMachines()
-            note("mesin ditemukan: " .. #list)
-            for _, m in ipairs(list) do
-                if not running or not alive() then break end
-                waitPause()
-                if not running or not alive() then break end
+        local list = collectMachines()
+        note("mesin ditemukan: " .. #list)
 
-                autoMesin(m)
-
-                if next(dropIds) ~= nil and running and alive() then
-                    dropAtSpot()
-                end
-            end
-        else
-            note("MODE MANUAL: wrench mesin yang mau diambil.")
-            while running and alive() do
-                waitPause()
-                sleep(300)
-            end
+        local total = 0
+        for _, m in ipairs(list) do
+            if not running or not alive() then break end
+            waitPause()
+            if not running or not alive() then break end
+            total = total + ambilMesin(m)
         end
 
-        note("selesai")
+        if total > 0 and running and alive() then
+            dropAtSpot()
+        end
+
+        note("selesai | total diambil: " .. total)
     end)
 
     busy = false
     running = false
     paused = false
-    waitingFor = nil
     if not ok then note("error: " .. tostring(err)) end
 end
 
@@ -407,7 +402,6 @@ local function openConfig()
         "add_spacer|small|",
         "add_checkbox|cfg_useUT|Ambil dari UT|" .. onOff(CFG.useUT),
         "add_checkbox|cfg_useGaia|Ambil dari Gaia|" .. onOff(CFG.useGaia),
-        "add_checkbox|cfg_autoMode|Mode auto (scan otomatis)|" .. onOff(CFG.autoMode),
         "add_text_input|cfg_filter|Filter ID item (koma, kosong = semua)|" .. CFG.filter .. "|40|",
         "add_spacer|small|",
         "add_textbox|`wSpot drop: " .. spotText() .. "``|left|",
@@ -432,10 +426,9 @@ local function readFlag(pkt, key, default)
 end
 
 local function readConfig(pkt)
-    CFG.useUT    = readFlag(pkt, "cfg_useUT", CFG.useUT)
-    CFG.useGaia  = readFlag(pkt, "cfg_useGaia", CFG.useGaia)
-    CFG.autoMode = readFlag(pkt, "cfg_autoMode", CFG.autoMode)
-    CFG.filter   = readText(pkt, "cfg_filter", CFG.filter)
+    CFG.useUT   = readFlag(pkt, "cfg_useUT", CFG.useUT)
+    CFG.useGaia = readFlag(pkt, "cfg_useGaia", CFG.useGaia)
+    CFG.filter  = readText(pkt, "cfg_filter", CFG.filter)
     setFilterSet()
     saveCfg()
 end
@@ -470,52 +463,40 @@ local function onPacket(pkt)
     return false
 end
 
--- dipanggil oleh hub. Membaca dialog mesin untuk mode auto dan manual
+-- dipanggil oleh hub. Membaca dialog mesin dan mengonfirmasi drop_item
 local function onVariant(var, pkt)
     if not (var and var.v1 == "OnDialogRequest" and type(var.v2) == "string") then
         return false
     end
     local teks = var.v2
 
-    local dlg = nil
-    if teks:find("itemsucker_block", 1, true) then
-        dlg = "itemsucker_block"
-    elseif teks:find("itemsucker_seed", 1, true) then
-        dlg = "itemsucker_seed"
-    end
-    if not dlg then return false end
-
-    local x = tonumber(teks:match("embed_data|tilex|(%d+)"))
-    local y = tonumber(teks:match("embed_data|tiley|(%d+)"))
-    if not x or not y then return false end
-
-    local kind = (dlg == "itemsucker_block") and "UT" or "GAIA"
-    local count = tonumber(teks:match("contains (%d+)")) or 0
-    local itemId = tonumber(teks:match("add_label_with_icon|small|[^|]*|left|(%d+)|")) or 0
-    local data = { dlg = dlg, kind = kind, x = x, y = y, count = count, itemId = itemId }
-
-    -- mode auto: dialog ini hasil wrench kita sendiri
-    if waitingFor then
-        dialogData = data
-        dialogReady = true
+    -- dialog mesin hasil wrench kita
+    if waitingDialog and (teks:find("itemsucker_block", 1, true) or teks:find("itemsucker_seed", 1, true)) then
+        local dlg = teks:find("itemsucker_block", 1, true) and "itemsucker_block" or "itemsucker_seed"
+        local kind = (dlg == "itemsucker_block") and "UT" or "GAIA"
+        local x = tonumber(teks:match("embed_data|tilex|(%d+)"))
+        local y = tonumber(teks:match("embed_data|tiley|(%d+)"))
+        if x and y then
+            dialogData = {
+                dlg = dlg,
+                kind = kind,
+                x = x,
+                y = y,
+                count = tonumber(teks:match("contains (%d+)")) or -1,
+                itemId = tonumber(teks:match("add_label_with_icon|small|[^|]*|left|(%d+)|")) or 0,
+            }
+            waitingDialog = false
+        end
         return false
     end
 
-    -- mode manual: kamu wrench sendiri, script langsung ambil
-    if (not CFG.autoMode) and running and not manualBusy and wanted(kind) then
-        manualBusy = true
-        runThread(function()
-            local ok, err = pcall(function()
-                if next(filterSet) == nil then setFilterSet() end
-                ambilSemua(data)
-                if next(dropIds) ~= nil and running and alive() then
-                    dropAtSpot()
-                end
-            end)
-            manualBusy = false
-            if not ok then note("error manual: " .. tostring(err)) end
-        end)
+    -- konfirmasi drop
+    if teks:find("drop_item", 1, true) and pendingDropId ~= 0 and pendingDropCount > 0 then
+        growtopia.confirmDropItem(pendingDropId, pendingDropCount)
+        dropConfirmed = true
+        return true
     end
+
     return false
 end
 
@@ -526,7 +507,7 @@ return {
     onVariant = onVariant,
     commands = {
         "/config - atur GAUT custom",
-        "/start - mulai ambil",
+        "/start - mulai ambil dan drop",
         "/pause - pause / lanjut",
         "/stop - hentikan",
     },
