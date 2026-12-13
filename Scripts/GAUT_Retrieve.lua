@@ -1,17 +1,13 @@
-d-- =====================================================
+-- =====================================================
 --  Auto Retrieve + Drop GAUT (Gaia & UT)
 --  Dibuat oleh duttside (dimodulkan untuk Script Hub)
 -- =====================================================
 
--- ============ PILIHAN PLAYER ============
-local AUTO_WRENCH = true     -- true  = MODE AUTO (Auto find gaut & auto take item + drop )
-                             -- false = MODE MANUAL (Harus wrench, auto take item & drop sampai habis)
-local TARGET = "GAUT"        -- default. Bisa diganti lewat dialog pilihan (klik modul / ketik /target)
--- "UT" = ut saja | "GAIA" = gaia saja | "GAUT" = keduanya
+local ID_UT    = 6948
+local ID_GAIA  = 6946
+local CFG_FILE = "gaut_custom.json"
 
--- ============ JANGAN DIUBAH ============
 local PENGATURAN = {
-    PEMBUAT       = "duttside",
     MAKS_AMBIL    = 200,
     JEDA_WRENCH   = 300,
     JEDA_DIALOG   = 300,
@@ -21,64 +17,117 @@ local PENGATURAN = {
     LEBAR_WORLD   = 100,
     TINGGI_WORLD  = 60,
     JEDA_JALAN    = 2500,
-    JEDA_CHAT     = 1500,
     TAMPIL_LOG    = true,
 }
 
 -- smart delay: tiap jeda ditambah acak 15-20 ms
-local SMART_MIN = 15
-local SMART_MAX = 20
 local function smartSleep(ms)
-    sleep(ms + math.random(SMART_MIN, SMART_MAX))
+    sleep(ms + math.random(15, 20))
 end
 
-local ID_UT   = 6948
-local ID_GAIA = 6946
-
 local DAFTAR_GAUT = {
-    itemsucker_block = { id = ID_UT,   nama = "Unstable Tesseract" },
-    itemsucker_seed  = { id = ID_GAIA, nama = "Gaia Beacon" },
+    itemsucker_block = { nama = "Unstable Tesseract", kind = "UT" },
+    itemsucker_seed  = { nama = "Gaia Beacon",        kind = "GAIA" },
 }
 
--- nama target yang tampil di chat dan dialog
-local NAMA_TARGET = { UT = "UT", GAIA = "Gaia", GAUT = "Gaut" }
+-- ===== PREFERENCES =====
+local function getPrefs()
+    if Preferences then return Preferences end
+    local ok, m = pcall(require, "Preferences")
+    if ok and m then return m end
+    ok, m = pcall(require, "preferences")
+    if ok and m then return m end
+    return nil
+end
 
--- rapikan isi TARGET (salah ketik dianggap GAUT)
-TARGET = string.upper(TARGET)
-if not NAMA_TARGET[TARGET] then TARGET = "GAUT" end
+local function openPrefs()
+    local P = getPrefs()
+    if not P then return nil end
+    local ok, f = pcall(function()
+        local x = P:new(CFG_FILE)
+        pcall(function() x:load() end)
+        return x
+    end)
+    if ok then return f end
+    return nil
+end
 
-local status = { sibuk = false, jalan = false, otomatis = false, total = 0 }
+-- ===== CONFIG =====
+local CFG = { ut = true, gaia = true, auto = true }
+
+local function loadCfg()
+    local f = openPrefs()
+    if not f then return end
+    CFG.ut   = f:get("ut", CFG.ut) == true or f:get("ut", "") == "true"
+    CFG.gaia = f:get("gaia", CFG.gaia) == true or f:get("gaia", "") == "true"
+    CFG.auto = f:get("auto", CFG.auto) == true or f:get("auto", "") == "true"
+end
+
+local function saveCfg()
+    local f = openPrefs()
+    if not f then return end
+    f:set("ut", CFG.ut)
+    f:set("gaia", CFG.gaia)
+    f:set("auto", CFG.auto)
+    f:save()
+end
+
+loadCfg()
+
+-- ===== STATE =====
+local armed = false        -- true hanya setelah klik Mulai di config
+local running = false
+local status = { sibuk = false, total = 0 }
 
 local function catat(teks)
     if PENGATURAN.TAMPIL_LOG then log("[GAUT] " .. teks) end
 end
 
-local function chat(teks)
-    sendPacket(2, "action|input\n|text|" .. teks)
+local function kindWanted(kind)
+    if kind == "UT" then return CFG.ut end
+    if kind == "GAIA" then return CFG.gaia end
+    return false
 end
 
--- ===== FILTER TARGET =====
-local function targetCocok(fg)
-    if TARGET == "UT" then
-        return fg == ID_UT
-    elseif TARGET == "GAIA" then
-        return fg == ID_GAIA
-    else
-        return fg == ID_UT or fg == ID_GAIA
-    end
-end
-
--- ===== WRENCH TILE =====
+-- ===== WRENCH & TUTUP DIALOG =====
 local function wrenchTile(x, y)
     local p = getLocal()
-    local pkt = {}
-    pkt.type  = 3
-    pkt.value = 32
-    pkt.px    = x
-    pkt.py    = y
-    pkt.x     = p.posX
-    pkt.y     = p.posY
-    sendPacketRaw(false, pkt)
+    if not p then return end
+    sendPacketRaw(false, { type = 3, value = 32, px = x, py = y, x = p.posX, y = p.posY })
+end
+
+local function tutupDialog(dialog, x, y)
+    sendPacket(2, table.concat({
+        "action|dialog_return",
+        "dialog_name|" .. dialog,
+        "tilex|" .. x .. "|",
+        "tiley|" .. y .. "|",
+        "buttonClicked|close",
+        ""
+    }, "\n"))
+end
+
+-- ===== TAS =====
+local function jumlahDiTas(id)
+    local ok, inv = pcall(getInventory)
+    if not ok or type(inv) ~= "table" then return 0 end
+    for _, it in pairs(inv) do
+        if it.id == id then return it.amount or 0 end
+    end
+    return 0
+end
+
+local function tungguMasuk(id, sebelum)
+    local waktu = 0
+    while waktu < PENGATURAN.TUNGGU_MASUK and running do
+        smartSleep(250)
+        waktu = waktu + 250
+        if jumlahDiTas(id) > sebelum then
+            smartSleep(300)
+            return jumlahDiTas(id) - sebelum
+        end
+    end
+    return 0
 end
 
 -- ===== AMBIL =====
@@ -109,29 +158,6 @@ local function kirimRetrieve(dialog, x, y, jumlah)
     }, "\n"))
 end
 
--- ===== TAS =====
-local function jumlahDiTas(id)
-    local ok, inv = pcall(getInventory)
-    if not ok or type(inv) ~= "table" then return 0 end
-    for _, it in pairs(inv) do
-        if it.id == id then return it.amount or 0 end
-    end
-    return 0
-end
-
-local function tungguMasuk(id, sebelum)
-    local waktu = 0
-    while waktu < PENGATURAN.TUNGGU_MASUK do
-        smartSleep(250)
-        waktu = waktu + 250
-        if jumlahDiTas(id) > sebelum then
-            smartSleep(300)
-            return jumlahDiTas(id) - sebelum
-        end
-    end
-    return 0
-end
-
 -- ===== DROP =====
 local function dropItem(id, jumlah)
     sendPacket(2, "action|drop\nitemID|" .. id)
@@ -143,21 +169,19 @@ end
 -- ===== LOOP AMBIL & DROP (satu mesin) =====
 local function mulaiLoop(dialog, nama, x, y, isi, idItem)
     local sisa = isi
-    status.jalan = true
     catat(nama .. " berisi " .. isi .. ". Mulai ambil & drop.")
 
-    while status.jalan and sisa > 0 do
+    while running and sisa > 0 do
         local jumlah = math.min(sisa, PENGATURAN.MAKS_AMBIL)
         local dapat = 0
 
         for percobaan = 1, PENGATURAN.COBA_ULANG do
-            if not status.jalan then break end
+            if not running then break end
             catat("Ambil " .. jumlah .. " (sisa " .. sisa .. ") percobaan " .. percobaan)
             local sebelum = jumlahDiTas(idItem)
             kirimRetrieve(dialog, x, y, jumlah)
             dapat = tungguMasuk(idItem, sebelum)
             if dapat > 0 then break end
-            catat("Item belum masuk, coba lagi...")
         end
 
         if dapat <= 0 then
@@ -171,23 +195,25 @@ local function mulaiLoop(dialog, nama, x, y, isi, idItem)
         smartSleep(PENGATURAN.JEDA_DROP)
     end
 
+    -- selesai (habis atau gagal): tutup dialog mesin
+    tutupDialog(dialog, x, y)
     if sisa <= 0 then
         catat("Selesai! " .. nama .. " sudah habis. Total: " .. status.total)
     end
-    status.jalan = false
     status.sibuk = false
 end
 
--- ===== BACA DIALOG =====
-local function bacaGAUT(teks)
+-- ===== BACA DIALOG MESIN =====
+-- mesin dikenali dari nama dialog saja, bukan dari ID di dalam teks
+local function bacaMesin(teks)
     for dialog, info in pairs(DAFTAR_GAUT) do
-        if teks:find(dialog) and teks:find("|" .. info.id .. "|") then
-            local x   = teks:match("embed_data|tilex|(%d+)")
-            local y   = teks:match("embed_data|tiley|(%d+)")
-            local isi = teks:match("contains (%d+)")
-            local idi = teks:match("add_label_with_icon|small|[^|]*|left|(%d+)|")
-            if x and y and isi and idi then
-                return dialog, info.nama, tonumber(x), tonumber(y), tonumber(isi), tonumber(idi)
+        if teks:find(dialog, 1, true) then
+            local x   = tonumber(teks:match("embed_data|tilex|(%d+)"))
+            local y   = tonumber(teks:match("embed_data|tiley|(%d+)"))
+            local isi = tonumber(teks:match("contains (%d+)")) or 0
+            local idi = tonumber(teks:match("add_label_with_icon|small|[^|]*|left|(%d+)|")) or 0
+            if x and y then
+                return dialog, info.nama, info.kind, x, y, isi, idi
             end
         end
     end
@@ -195,20 +221,19 @@ end
 
 local function saatDialog(var, pkt)
     if type(var.v1) ~= "string" or var.v1 ~= "OnDialogRequest" then return end
-    if status.sibuk then return end
+    if not armed or not running or status.sibuk then return end
 
-    local dialog, nama, x, y, isi, idItem = bacaGAUT(tostring(var.v2 or ""))
+    local dialog, nama, kind, x, y, isi, idItem = bacaMesin(tostring(var.v2 or ""))
     if not dialog then return end
 
-    -- cek apakah mesin ini sesuai TARGET
-    local idMesin = DAFTAR_GAUT[dialog].id
-    if not targetCocok(idMesin) then
-        catat(nama .. " dilewati (TARGET: " .. TARGET .. ").")
+    if not kindWanted(kind) then
+        catat(nama .. " dilewati (tidak dipilih di config).")
+        tutupDialog(dialog, x, y)
         return
     end
-
     if isi <= 0 then
         catat(nama .. " kosong.")
+        tutupDialog(dialog, x, y)
         return
     end
 
@@ -218,16 +243,19 @@ local function saatDialog(var, pkt)
     end)
 end
 
--- ===== MODE AUTO WRENCH =====
-local function cariSemuaGAUT()
+-- ===== MODE AUTO: SCAN MESIN =====
+local function cariMesin()
     local p = getLocal()
+    if not p then return {} end
     local px, py = p.posX // 32, p.posY // 32
     local hasil = {}
     for x = 0, PENGATURAN.LEBAR_WORLD - 1 do
         for y = 0, PENGATURAN.TINGGI_WORLD - 1 do
             local ok, tile = pcall(getTile, x, y)
-            if ok and type(tile) == "table" and targetCocok(tile.fg) then
-                table.insert(hasil, { x = x, y = y, jarak = math.abs(x - px) + math.abs(y - py) })
+            if ok and type(tile) == "table" then
+                if (tile.fg == ID_UT and CFG.ut) or (tile.fg == ID_GAIA and CFG.gaia) then
+                    table.insert(hasil, { x = x, y = y, jarak = math.abs(x - px) + math.abs(y - py) })
+                end
             end
         end
     end
@@ -246,106 +274,106 @@ local function jalanKe(x, y)
 end
 
 local function mulaiOtomatis()
-    if status.otomatis then return end
-    status.otomatis = true
-    runThread(function()
-        local daftar = cariSemuaGAUT()
-        catat("Target: " .. TARGET .. ". Ketemu " .. #daftar .. " mesin di world.")
+    local daftar = cariMesin()
+    catat("Ketemu " .. #daftar .. " mesin.")
 
-        for i, m in ipairs(daftar) do
-            if not status.otomatis then break end
-            catat("Mesin " .. i .. "/" .. #daftar .. " di " .. m.x .. ", " .. m.y)
+    for i, m in ipairs(daftar) do
+        if not running then break end
+        catat("Mesin " .. i .. "/" .. #daftar .. " di " .. m.x .. ", " .. m.y)
 
-            jalanKe(m.x, m.y)
-            wrenchTile(m.x, m.y)
+        jalanKe(m.x, m.y)
+        wrenchTile(m.x, m.y)
 
-            local tunggu = 0
-            while not status.sibuk and tunggu < 3000 do
-                smartSleep(200)
-                tunggu = tunggu + 200
-            end
-            if not status.sibuk then
-                catat("Dialog tidak muncul, lewati mesin ini (kosong atau terlalu jauh).")
-            end
-
-            while status.sibuk and status.otomatis do
-                smartSleep(500)
-            end
+        local tunggu = 0
+        while not status.sibuk and running and tunggu < 3000 do
+            smartSleep(200)
+            tunggu = tunggu + 200
         end
+        if not status.sibuk then
+            catat("Dialog tidak muncul, lewati mesin ini.")
+        end
+        while status.sibuk and running do
+            smartSleep(500)
+        end
+    end
+    catat("Mode AUTO selesai. Total: " .. status.total)
+end
 
-        catat("Mode AUTO selesai. Total: " .. status.total)
-        status.otomatis = false
+-- ===== MULAI / STOP =====
+local function startAll()
+    if running then
+        catat("Sudah berjalan.")
+        return
+    end
+    armed = true
+    running = true
+    status.total = 0
+    runThread(function()
+        if CFG.auto then
+            mulaiOtomatis()
+        else
+            catat("Mode manual: wrench mesin yang mau diambil.")
+        end
+        running = false
+        armed = false
     end)
 end
 
-local function stopRetrieve()
-    status.jalan = false
-    status.otomatis = false
+local function stopAll()
+    running = false
+    armed = false
     catat("Dihentikan. Total diambil: " .. status.total)
 end
 
--- ===== MULAI RETRIEVE =====
-local function startAll()
-    if status.jalan or status.otomatis then
-        catat("Masih berjalan.")
-        return
-    end
+-- ===== DIALOG CONFIG =====
+local function onOff(v) return v and "1" or "0" end
 
-    catat("Aktif. Dibuat oleh " .. PENGATURAN.PEMBUAT .. ". Target: " .. NAMA_TARGET[TARGET])
-
-    runThread(function()
-        local namaMode   = AUTO_WRENCH and "auto" or "manual"
-        local namaTarget = NAMA_TARGET[TARGET]
-
-        chat("`2Fitur Retrieve aktif sir!")
-        smartSleep(PENGATURAN.JEDA_CHAT)
-        chat("Mode: " .. namaMode)
-        smartSleep(PENGATURAN.JEDA_CHAT)
-        chat("TARGET : " .. namaTarget)
-        smartSleep(PENGATURAN.JEDA_CHAT)
-
-        if AUTO_WRENCH then
-            catat("MODE AUTO aktif, target: " .. TARGET)
-            mulaiOtomatis()
-        else
-            catat("MODE MANUAL, target: " .. TARGET .. ". Wrench mesin yang sesuai, sisanya otomatis.")
-        end
-    end)
-end
-
--- ===== DIALOG PILIHAN TARGET =====
-local function openTarget()
+local function openConfig()
     growtopia.sendDialog(table.concat({
         "set_default_color|`o",
-        "add_label_with_icon|big|`wPilih Target GAUT``|left|18|",
+        "add_label_with_icon|big|`wGAUT Custom``|left|18|",
         "add_spacer|small|",
-        "add_button|tgt_UT|`wUnstable Tesseract (UT)``|noflags|0|0|",
-        "add_button|tgt_GAIA|`wGaia Beacon``|noflags|0|0|",
-        "add_button|tgt_GAUT|`wKeduanya (GAUT)``|noflags|0|0|",
-        "end_dialog|gaut_target|Tutup||",
+        "add_checkbox|cfg_ut|Ambil dari UT|" .. onOff(CFG.ut),
+        "add_checkbox|cfg_gaia|Ambil dari Gaia|" .. onOff(CFG.gaia),
+        "add_checkbox|cfg_auto|Mode auto (scan otomatis)|" .. onOff(CFG.auto),
+        "add_spacer|small|",
+        "add_button|btn_mulai|`2Mulai``|noflags|0|0|",
+        "end_dialog|gaut_cfg|Tutup|Simpan|",
     }, "\n"))
+end
+
+local function readFlag(pkt, key, default)
+    local v = pkt:match(key .. "|(%d)")
+    if v == nil then return default end
+    return v == "1"
+end
+
+local function readConfig(pkt)
+    CFG.ut   = readFlag(pkt, "cfg_ut", CFG.ut)
+    CFG.gaia = readFlag(pkt, "cfg_gaia", CFG.gaia)
+    CFG.auto = readFlag(pkt, "cfg_auto", CFG.auto)
+    saveCfg()
 end
 
 -- ===== MODUL (dipanggil oleh hub) =====
 local function start()
-    openTarget()
+    openConfig()
 end
 
 local function stop()
-    stopRetrieve()
+    stopAll()
 end
 
 local function onPacket(pkt)
-    if pkt:find("dialog_name|gaut_target", 1, true) then
-        local pilih = pkt:match("buttonClicked|tgt_(%u+)")
-        if pilih and NAMA_TARGET[pilih] then
-            TARGET = pilih
+    if pkt:find("dialog_name|gaut_cfg", 1, true) then
+        readConfig(pkt)
+        if pkt:find("buttonClicked|btn_mulai", 1, true) then
             startAll()
         end
         return true
     end
-    if pkt:find("text|/target", 1, true) then
-        openTarget()
+    if pkt:find("text|/config", 1, true) then
+        openConfig()
         return true
     end
     return false
@@ -357,7 +385,7 @@ return {
     onPacket = onPacket,
     onVariant = saatDialog,
     commands = {
-        "/target - pilih UT, Gaia, atau GAUT",
-        "/stop - hentikan GAUT",
+        "/config - atur GAUT custom",
+        "/stop - hentikan",
     },
 }
