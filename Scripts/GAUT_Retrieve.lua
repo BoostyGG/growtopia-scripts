@@ -1,13 +1,13 @@
--- =====================================================
+d-- =====================================================
 --  Auto Retrieve + Drop GAUT (Gaia & UT)
 --  Dibuat oleh duttside (dimodulkan untuk Script Hub)
 -- =====================================================
 
--- ============ PILIHAN PLAYER (UBAH DI SINI) ============
+-- ============ PILIHAN PLAYER ============
 local AUTO_WRENCH = true     -- true  = MODE AUTO (Auto find gaut & auto take item + drop )
                              -- false = MODE MANUAL (Harus wrench, auto take item & drop sampai habis)
-local TARGET = "gaia"        -- "GAIA" = gaia saja | "UT" = ut saja | "GAUT" = keduanya
--- (TARGET berlaku di MODE AUTO dan MANUAL)
+local TARGET = "GAUT"        -- default. Bisa diganti lewat dialog pilihan (klik modul / ketik /target)
+-- "UT" = ut saja | "GAIA" = gaia saja | "GAUT" = keduanya
 
 -- ============ JANGAN DIUBAH ============
 local PENGATURAN = {
@@ -40,12 +40,12 @@ local DAFTAR_GAUT = {
     itemsucker_seed  = { id = ID_GAIA, nama = "Gaia Beacon" },
 }
 
+-- nama target yang tampil di chat dan dialog
+local NAMA_TARGET = { UT = "UT", GAIA = "Gaia", GAUT = "Gaut" }
+
 -- rapikan isi TARGET (salah ketik dianggap GAUT)
 TARGET = string.upper(TARGET)
-if TARGET ~= "UT" and TARGET ~= "GAIA" then TARGET = "GAUT" end
-
--- nama target yang tampil di chat
-local NAMA_TARGET = { UT = "UT", GAIA = "Gaia", GAUT = "Gaut" }
+if not NAMA_TARGET[TARGET] then TARGET = "GAUT" end
 
 local status = { sibuk = false, jalan = false, otomatis = false, total = 0 }
 
@@ -284,9 +284,14 @@ local function stopRetrieve()
     catat("Dihentikan. Total diambil: " .. status.total)
 end
 
--- ===== MULAI (dipanggil oleh hub saat modul diaktifkan) =====
+-- ===== MULAI RETRIEVE =====
 local function startAll()
-    catat("Aktif. Dibuat oleh " .. PENGATURAN.PEMBUAT)
+    if status.jalan or status.otomatis then
+        catat("Masih berjalan.")
+        return
+    end
+
+    catat("Aktif. Dibuat oleh " .. PENGATURAN.PEMBUAT .. ". Target: " .. NAMA_TARGET[TARGET])
 
     runThread(function()
         local namaMode   = AUTO_WRENCH and "auto" or "manual"
@@ -308,11 +313,51 @@ local function startAll()
     end)
 end
 
+-- ===== DIALOG PILIHAN TARGET =====
+local function openTarget()
+    growtopia.sendDialog(table.concat({
+        "set_default_color|`o",
+        "add_label_with_icon|big|`wPilih Target GAUT``|left|18|",
+        "add_spacer|small|",
+        "add_button|tgt_UT|`wUnstable Tesseract (UT)``|noflags|0|0|",
+        "add_button|tgt_GAIA|`wGaia Beacon``|noflags|0|0|",
+        "add_button|tgt_GAUT|`wKeduanya (GAUT)``|noflags|0|0|",
+        "end_dialog|gaut_target|Tutup||",
+    }, "\n"))
+end
+
+-- ===== MODUL (dipanggil oleh hub) =====
+local function start()
+    openTarget()
+end
+
+local function stop()
+    stopRetrieve()
+end
+
+local function onPacket(pkt)
+    if pkt:find("dialog_name|gaut_target", 1, true) then
+        local pilih = pkt:match("buttonClicked|tgt_(%u+)")
+        if pilih and NAMA_TARGET[pilih] then
+            TARGET = pilih
+            startAll()
+        end
+        return true
+    end
+    if pkt:find("text|/target", 1, true) then
+        openTarget()
+        return true
+    end
+    return false
+end
+
 return {
-    start = startAll,
-    stop = stopRetrieve,
+    start = start,
+    stop = stop,
+    onPacket = onPacket,
     onVariant = saatDialog,
     commands = {
+        "/target - pilih UT, Gaia, atau GAUT",
         "/stop - hentikan GAUT",
     },
 }
