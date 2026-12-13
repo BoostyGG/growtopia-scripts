@@ -471,7 +471,7 @@ local function onVariant(var, pkt)
     local teks = var.v2
 
     -- dialog mesin hasil wrench kita
-    if waitingDialog and (teks:find("itemsucker_block", 1, true) or teks:find("itemsucker_seed", 1, true)) then
+    if waitingDialog and growtopia.notify("dialog masuk: " .. (teks:find("itemsucker_block", 1, true) and "UT" or "lain")) (teks:find("itemsucker_block", 1, true) or teks:find("itemsucker_seed", 1, true)) then
         local dlg = teks:find("itemsucker_block", 1, true) and "itemsucker_block" or "itemsucker_seed"
         local kind = (dlg == "itemsucker_block") and "UT" or "GAIA"
         local x = tonumber(teks:match("embed_data|tilex|(%d+)"))
