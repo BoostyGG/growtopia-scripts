@@ -1,29 +1,36 @@
--- TES DIALOG UT: baca dialog mesin saja, tidak ambil apa-apa
-local done = false
+-- TES MANCING: catat paket dan dialog saat mancing manual (tidak mengirim apa pun)
+local count = 0
+local MAX = 30
 
-local function onVariant(var, pkt)
-    if done then return false end
-    if not (var and var.v1 == "OnDialogRequest" and type(var.v2) == "string") then
-        return false
+local function say(t)
+    if count < MAX then
+        count = count + 1
+        log("[TES MANCING " .. count .. "] " .. t)
     end
-    local teks = var.v2
-    if not (teks:find("itemsucker_block", 1, true) or teks:find("itemsucker_seed", 1, true)) then
-        return false
-    end
-
-    done = true
-    local dlg = teks:find("itemsucker_block", 1, true) and "itemsucker_block" or "itemsucker_seed"
-    local x   = teks:match("embed_data|tilex|(%d+)")
-    local y   = teks:match("embed_data|tiley|(%d+)")
-    local isi = teks:match("contains (%d+)")
-    local idi = teks:match("add_label_with_icon|small|[^|]*|left|(%d+)|")
-
-    log("[TES] " .. teks)   -- teks lengkap ada di console
-    growtopia.notify("dialog=" .. dlg .. " x=" .. tostring(x) .. " y=" .. tostring(y))
-    growtopia.notify("contains=" .. tostring(isi) .. " idItem=" .. tostring(idi))
-    return false
 end
 
-addHook(onVariant, "onvariant")
+local function onRaw(pkt)
+    if type(pkt) == "table" then
+        say("raw type=" .. tostring(pkt.type) .. " value=" .. tostring(pkt.value)
+            .. " px=" .. tostring(pkt.px) .. " py=" .. tostring(pkt.py))
+    end
+end
+
+local function onVar(var, pkt)
+    if var and type(var.v2) == "string" and var.v1 == "OnDialogRequest" then
+        local title = var.v2:match("add_label_with_icon|%w+|([^|]*)") or "?"
+        say("dialog: " .. title .. " | " .. var.v2:sub(1, 160):gsub("\n", " | "))
+    end
+end
+
+local function onSend(ptype, pkt)
+    if type(pkt) == "string" and (pkt:find("fish", 1, true) or pkt:find("dialog_name", 1, true)) then
+        say("kirim: " .. pkt:gsub("\n", " | "):sub(1, 200))
+    end
+end
+
+addHook(onRaw, "onsendpacketraw")
+addHook(onVar, "onvariant")
+addHook(onSend, "onsendpacket")
 applyHook()
-growtopia.notify("tes dialog siap. wrench UT sekali, lalu kirim hasilnya.")
+growtopia.notify("tes mancing siap, mancing manual lalu cek konsol")
